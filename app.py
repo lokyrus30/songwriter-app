@@ -159,6 +159,10 @@ def _add_chip(chip_text: str) -> None:
 
 st.set_page_config(page_title="Генератор текстов песен")
 st.title("Генератор текстов песен")
+st.caption(
+    "Проверка на плагиат локальная (по демо-базе n-грамм), "
+    "не является юридической гарантией отсутствия совпадений."
+)
 init_db()
 
 if "ui_rev" not in st.session_state:

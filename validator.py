@@ -1,5 +1,7 @@
 import difflib
+import json
 import re
+from pathlib import Path
 
 _SEPARATOR_RE = re.compile(r"^\s*---\s*$", re.MULTILINE)
 
@@ -192,7 +194,75 @@ def _jaccard(text_a: str, text_b: str) -> float:
     return len(words_a & words_b) / len(union)
 
 
-def check_two_texts(text: str, brief: str) -> tuple[bool, str]:
+def normalize_tokens(text: str) -> list[str]:
+    """Приводит текст к нижнему регистру и разбивает на токены."""
+    normalized = text.lower().replace("ё", "е")
+    return _WORD_RE.findall(normalized)
+
+
+def load_known_ngrams(
+    path: str | None = None, n: int = 5
+) -> set[tuple[str, ...]]:
+    """Загружает демо-базу известных фрагментов и строит n-граммы."""
+    if n < 1:
+        return set()
+
+    file_path = (
+        Path(path)
+        if path is not None
+        else Path(__file__).with_name("known_lyrics_demo.json")
+    )
+    try:
+        data = json.loads(file_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+
+    if not isinstance(data, list):
+        return set()
+
+    ngrams: set[tuple[str, ...]] = set()
+    for entry in data:
+        if isinstance(entry, str):
+            tokens = normalize_tokens(entry)
+        elif isinstance(entry, list):
+            tokens = normalize_tokens(" ".join(str(part) for part in entry))
+        else:
+            continue
+
+        if len(tokens) < n:
+            continue
+        for index in range(len(tokens) - n + 1):
+            ngrams.add(tuple(tokens[index : index + n]))
+
+    return ngrams
+
+
+def find_plagiarism(
+    text: str, known_ngrams: set[tuple[str, ...]], n: int = 5
+) -> tuple[bool, str]:
+    """Ищет в тексте совпадения из n слов подряд с демо-базой."""
+    if not known_ngrams or n < 1:
+        return False, "ok"
+
+    tokens = normalize_tokens(text)
+    if len(tokens) < n:
+        return False, "ok"
+
+    for index in range(len(tokens) - n + 1):
+        fragment = tuple(tokens[index : index + n])
+        if fragment in known_ngrams:
+            phrase = " ".join(fragment)
+            return True, f"найдено совпадение из {n} слов подряд: '{phrase}'"
+
+    return False, "ok"
+
+
+def check_two_texts(
+    text: str,
+    brief: str,
+    known_ngrams: set[tuple[str, ...]] | None = None,
+    n: int = 5,
+) -> tuple[bool, str]:
     """Проверяет ответ модели на соответствие правилам двух вариантов."""
     separators = _SEPARATOR_RE.findall(text)
     if len(separators) != 1:
@@ -224,6 +294,13 @@ def check_two_texts(text: str, brief: str) -> tuple[bool, str]:
     if not category_ok:
         return False, category_reason
 
+    if known_ngrams is None:
+        known_ngrams = load_known_ngrams(n=n)
+    for variant in (first, second):
+        hit, reason = find_plagiarism(variant, known_ngrams, n=n)
+        if hit:
+            return False, reason
+
     if _jaccard(first, second) > 0.7:
         return False, "варианты слишком похожи"
 
@@ -231,7 +308,11 @@ def check_two_texts(text: str, brief: str) -> tuple[bool, str]:
 
 
 def check_refine_output(
-    new_text: str, brief: str, target: str
+    new_text: str,
+    brief: str,
+    target: str,
+    known_ngrams: set[tuple[str, ...]] | None = None,
+    n: int = 5,
 ) -> tuple[bool, str]:
     """Проверяет ответ модели в режиме точечной правки."""
     text = new_text.strip()
@@ -272,6 +353,17 @@ def check_refine_output(
     category_ok, category_reason = check_forbidden_categories(text, brief)
     if not category_ok:
         return False, category_reason
+
+    if known_ngrams is None:
+        known_ngrams = load_known_ngrams(n=n)
+    if target == "both":
+        variants_to_check = [first, second]
+    else:
+        variants_to_check = [text]
+    for variant in variants_to_check:
+        hit, reason = find_plagiarism(variant, known_ngrams, n=n)
+        if hit:
+            return False, reason
 
     return True, "ok"
 
