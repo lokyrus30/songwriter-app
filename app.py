@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 
 import streamlit as st
 
@@ -10,6 +11,13 @@ from db import (
     save_edit,
     save_variant,
     update_session,
+)
+from exporter import (
+    build_export_meta,
+    build_json_export,
+    build_markdown,
+    build_txt,
+    build_zip_bundle,
 )
 from prompts import SYSTEM_PROMPT_GENERATE, SYSTEM_PROMPT_REFINE
 from providers import build_provider_chain, generate_with_fallback
@@ -314,6 +322,18 @@ if st.button(generate_label, key="generate_button"):
 
 session_id = st.session_state.get("session_id")
 variants = st.session_state.get("variants", {})
+history_for_export = (
+    get_history(session_id) if session_id is not None else []
+)
+max_version = max(
+    (item["version"] for item in history_for_export), default=0
+)
+export_meta = build_export_meta(
+    brief=st.session_state.get("session_brief") or brief,
+    provider="auto",
+    version=f"v{max_version}" if max_version else "",
+)
+export_ts = datetime.now().strftime("%Y%m%d_%H%M")
 
 for slot in (1, 2):
     text = variants.get(slot)
@@ -362,7 +382,7 @@ with st.expander("История версий"):
     if session_id is None:
         st.caption("История появится после первой генерации.")
     else:
-        history_all = get_history(session_id)
+        history_all = history_for_export
         if not history_all:
             st.caption("Версий пока нет.")
         else:
@@ -388,6 +408,84 @@ with st.expander("История версий"):
                     st.session_state["active_version_ids"][item["slot"]] = item["id"]
                     st.session_state["ui_rev"] += 1
                     st.rerun()
+            st.download_button(
+                "Скачать историю (.json)",
+                data=build_json_export(
+                    variants, meta=export_meta, history=history_all
+                ),
+                file_name=f"songwriter_history_{export_ts}.json",
+                mime="application/json",
+                key="download_history_json",
+            )
+
+with st.expander("Экспорт текстов", expanded=False):
+    include_meta = st.checkbox(
+        "Добавлять метаданные (бриф/дата) в TXT",
+        value=False,
+        key="export_include_meta",
+    )
+    have_v1 = bool(variants.get(1))
+    have_v2 = bool(variants.get(2))
+    have_any = have_v1 or have_v2
+    if not have_any:
+        st.caption(
+            "Сначала сгенерируйте тексты — после этого экспорт станет доступен."
+        )
+
+    history_export = history_for_export or None
+
+    st.download_button(
+        "Скачать Вариант 1 (.txt)",
+        data=build_txt(
+            variants.get(1, ""),
+            meta=export_meta,
+            include_meta=include_meta,
+        ),
+        file_name=f"songwriter_{export_ts}_v1.txt",
+        mime="text/plain",
+        key="download_v1_txt",
+        disabled=not have_v1,
+    )
+    st.download_button(
+        "Скачать Вариант 2 (.txt)",
+        data=build_txt(
+            variants.get(2, ""),
+            meta=export_meta,
+            include_meta=include_meta,
+        ),
+        file_name=f"songwriter_{export_ts}_v2.txt",
+        mime="text/plain",
+        key="download_v2_txt",
+        disabled=not have_v2,
+    )
+    st.download_button(
+        "Скачать оба варианта (.md)",
+        data=build_markdown(
+            variants, meta=export_meta, include_meta=True
+        ),
+        file_name=f"songwriter_{export_ts}.md",
+        mime="text/markdown",
+        key="download_both_md",
+        disabled=not have_any,
+    )
+    st.download_button(
+        "Скачать оба + бриф (.json)",
+        data=build_json_export(variants, meta=export_meta),
+        file_name=f"songwriter_{export_ts}.json",
+        mime="application/json",
+        key="download_both_json",
+        disabled=not have_any,
+    )
+    st.download_button(
+        "Скачать всё архивом (.zip)",
+        data=build_zip_bundle(
+            variants, meta=export_meta, history=history_export
+        ),
+        file_name=f"songwriter_{export_ts}.zip",
+        mime="application/zip",
+        key="download_all_zip",
+        disabled=not have_any,
+    )
 
 if variants:
     with st.expander("Уточнить"):
