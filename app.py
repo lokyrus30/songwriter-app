@@ -3,6 +3,8 @@ import os
 import streamlit as st
 from openai import OpenAI
 
+from prompts import SYSTEM_PROMPT_GENERATE
+
 st.set_page_config(page_title="Генератор текстов песен")
 st.title("Генератор текстов песен")
 
@@ -24,7 +26,10 @@ if st.button("Сгенерировать"):
             try:
                 response = client.chat.completions.create(
                     model=model,
-                    messages=[{"role": "user", "content": brief}],
+                    messages=[
+                        {"role": "system", "content": SYSTEM_PROMPT_GENERATE},
+                        {"role": "user", "content": brief},
+                    ],
                     temperature=0.8,
                 )
                 content = response.choices[0].message.content
