@@ -1,6 +1,6 @@
 import unittest
 
-from validator import check_two_texts, extract_forbidden
+from validator import build_brief, check_two_texts, extract_forbidden
 
 VALID_TEXT = (
     "Я вышел из дома в четыре утра,\n"
@@ -57,6 +57,31 @@ class ValidatorTests(unittest.TestCase):
     def test_extract_forbidden(self):
         brief = "Тема: осень\nЗапрещённые слова: Море, Лес\nСлова: еще"
         self.assertEqual(extract_forbidden(brief), ["море", "лес"])
+
+    def test_build_brief_free_input(self):
+        text = "Маленький город, последний автобус."
+        self.assertEqual(build_brief(text), text)
+
+    def test_build_brief_structured_markers_and_empty(self):
+        fields = {
+            "Тема": "",
+            "Сезон/погода": "не  нужно",
+            "Запрещённые слова": "дождь, снег",
+        }
+        brief = build_brief(fields)
+        self.assertIn("Сезон/погода: нет (запрещено)", brief)
+        self.assertNotIn("Тема:", brief)
+        self.assertIn("Запрещённые слова: дождь, снег", brief)
+
+    def test_season_none_blocks_autumn_and_rain(self):
+        brief = build_brief({"Сезон/погода": "нет"})
+        text = VALID_TEXT.replace(
+            "Я вышел из дома в четыре утра,",
+            "Осенью я вышел из дома в четыре утра,",
+        )
+        ok, reason = check_two_texts(text, brief)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "нарушен запрет категории: сезон/погода")
 
 
 if __name__ == "__main__":

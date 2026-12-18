@@ -4,14 +4,23 @@ import streamlit as st
 from openai import OpenAI
 
 from prompts import SYSTEM_PROMPT_GENERATE
-from validator import check_two_texts
+from validator import STRUCTURED_FIELDS, build_brief, check_two_texts
 
 MAX_ATTEMPTS = 3
 
 st.set_page_config(page_title="Генератор текстов песен")
 st.title("Генератор текстов песен")
 
-brief = st.text_area("Бриф", height=200)
+mode = st.radio("Способ ввода", ["Свободно", "По пунктам"])
+
+if mode == "Свободно":
+    free_text = st.text_area("Бриф", height=200)
+    brief = build_brief(free_text)
+else:
+    fields = {}
+    for field in STRUCTURED_FIELDS:
+        fields[field] = st.text_input(field)
+    brief = build_brief(fields)
 
 if st.button("Сгенерировать"):
     if not brief.strip():

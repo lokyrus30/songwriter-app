@@ -18,6 +18,114 @@ _HEADING_RE = re.compile(
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 
+STRUCTURED_FIELDS = (
+    "Тема",
+    "Настроение",
+    "Сезон/погода",
+    "Жанр",
+    "Сцена",
+    "Герой",
+    "Движение",
+    "Детали",
+    "Запрещённые слова",
+)
+
+_NONE_MARKERS = {
+    "нет",
+    "ненужно",
+    "-",
+    "×",
+    "x",
+    "без",
+    "неуказывать",
+    "n/a",
+}
+
+_SEASON_STEMS = (
+    "осен",
+    "зим",
+    "весн",
+    "весен",
+    "лет",
+    "дожд",
+    "снег",
+    "снеж",
+    "лист",
+    "листопад",
+    "мороз",
+    "жар",
+    "сезон",
+)
+
+
+def _compact(value: str) -> str:
+    return re.sub(r"\s+", "", value).lower()
+
+
+def is_none_marker(value: str) -> bool:
+    return _compact(value) in _NONE_MARKERS
+
+
+def _parse_word_list(value: str) -> list[str]:
+    words = []
+    for part in re.split(r"[,;\n]+", value):
+        word = part.strip().strip("\"'«»•-–—").strip()
+        if word:
+            words.append(word.lower())
+    return words
+
+
+def build_brief(fields) -> str:
+    """Формирует единый бриф из свободного текста или полей по пунктам."""
+    if fields is None:
+        return ""
+    if isinstance(fields, str):
+        return fields
+
+    lines = []
+    for field in STRUCTURED_FIELDS:
+        value = str(fields.get(field, "") or "").strip()
+        if not value:
+            continue
+
+        if field == "Запрещённые слова":
+            if is_none_marker(value):
+                continue
+            words = _parse_word_list(value)
+            if words:
+                lines.append("Запрещённые слова: " + ", ".join(words))
+            continue
+
+        if is_none_marker(value):
+            lines.append(f"{field}: нет (запрещено)")
+        else:
+            lines.append(f"{field}: {value}")
+
+    return "\n".join(lines)
+
+
+def _category_marked_none(brief: str, field: str) -> bool:
+    for line in brief.splitlines():
+        match = re.match(
+            rf"\s*{re.escape(field)}\s*:\s*(.*)$", line, re.IGNORECASE
+        )
+        if match:
+            value = match.group(1).strip()
+            if "(запрещено)" in value.lower():
+                return True
+            return is_none_marker(value)
+    return False
+
+
+def check_forbidden_categories(text: str, brief: str) -> tuple[bool, str]:
+    """Проверяет запреты категорий, отмеченных как «нет»."""
+    if _category_marked_none(brief, "Сезон/погода"):
+        normalized = text.lower().replace("ё", "е")
+        for word in _WORD_RE.findall(normalized):
+            if any(word.startswith(stem) for stem in _SEASON_STEMS):
+                return False, "нарушен запрет категории: сезон/погода"
+    return True, "ok"
+
 
 def _split_forbidden_items(chunk: str) -> list[str]:
     items = []
@@ -102,6 +210,10 @@ def check_two_texts(text: str, brief: str) -> tuple[bool, str]:
     for word in extract_forbidden(brief):
         if _contains_phrase(text, word):
             return False, f"использовано запрещённое слово: {word}"
+
+    category_ok, category_reason = check_forbidden_categories(text, brief)
+    if not category_ok:
+        return False, category_reason
 
     if _jaccard(first, second) > 0.7:
         return False, "варианты слишком похожи"
