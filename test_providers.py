@@ -6,6 +6,7 @@ from unittest import mock
 from providers import (
     build_provider_chain,
     generate_with_fallback,
+    get_secret,
     mask_key,
 )
 
@@ -40,6 +41,49 @@ def _make_fake_openai(behavior):
 
 
 class ProviderTests(unittest.TestCase):
+    def test_get_secret_env_priority(self):
+        with mock.patch.dict(
+            os.environ, {"DEEPSEEK_API_KEY": "env-key"}, clear=False
+        ), mock.patch(
+            "streamlit.secrets",
+            {"DEEPSEEK_API_KEY": "secret-key"},
+        ):
+            self.assertEqual(get_secret("DEEPSEEK_API_KEY"), "env-key")
+
+    def test_get_secret_falls_back_to_streamlit_secrets(self):
+        with mock.patch.dict(
+            os.environ, {"DEEPSEEK_API_KEY": ""}, clear=False
+        ), mock.patch(
+            "streamlit.secrets",
+            {"DEEPSEEK_API_KEY": "secret-key"},
+        ):
+            self.assertEqual(
+                get_secret("DEEPSEEK_API_KEY"), "secret-key"
+            )
+
+    def test_get_secret_missing_returns_none(self):
+        class BrokenSecrets:
+            def get(self, name):
+                raise RuntimeError("secrets.toml not found")
+
+        with mock.patch.dict(
+            os.environ, {"DEEPSEEK_API_KEY": ""}, clear=False
+        ), mock.patch("streamlit.secrets", BrokenSecrets()):
+            self.assertIsNone(get_secret("DEEPSEEK_API_KEY"))
+
+    def test_build_provider_chain_uses_streamlit_secrets(self):
+        secrets = {
+            "DEEPSEEK_API_KEY": "ds-secret",
+            "DEEPSEEK_MODEL": "custom-ds-model",
+        }
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "streamlit.secrets", secrets
+        ):
+            chain = build_provider_chain()
+        self.assertEqual(chain[0]["name"], "deepseek")
+        self.assertEqual(chain[0]["api_key"], "ds-secret")
+        self.assertEqual(chain[0]["model"], "custom-ds-model")
+
     def test_mask_key(self):
         self.assertEqual(mask_key("abcdefgh"), "****efgh")
         self.assertEqual(mask_key(""), "")

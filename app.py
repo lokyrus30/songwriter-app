@@ -20,7 +20,7 @@ from exporter import (
     build_zip_bundle,
 )
 from prompts import SYSTEM_PROMPT_GENERATE, SYSTEM_PROMPT_REFINE
-from providers import build_provider_chain, generate_with_fallback
+from providers import build_provider_chain, generate_with_fallback, get_secret
 from validator import (
     FIELD_DISPLAY_NAMES,
     REFINE_FIELDS,
@@ -174,15 +174,23 @@ def _add_chip(chip_text: str) -> None:
 
 def _get_ui_keys() -> dict[str, str]:
     return {
-        "deepseek": str(
-            st.session_state.get("api_key_input", "") or ""
-        ).strip(),
-        "gemini": str(
-            st.session_state.get("gemini_api_key_input", "") or ""
-        ).strip(),
-        "groq": str(
-            st.session_state.get("groq_api_key_input", "") or ""
-        ).strip(),
+        "deepseek": (
+            str(st.session_state.get("api_key_input", "") or "").strip()
+            or get_secret("DEEPSEEK_API_KEY")
+            or ""
+        ),
+        "gemini": (
+            str(
+                st.session_state.get("gemini_api_key_input", "") or ""
+            ).strip()
+            or get_secret("GEMINI_API_KEY")
+            or ""
+        ),
+        "groq": (
+            str(st.session_state.get("groq_api_key_input", "") or "").strip()
+            or get_secret("GROQ_API_KEY")
+            or ""
+        ),
     }
 
 

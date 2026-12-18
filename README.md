@@ -104,7 +104,8 @@ python -m unittest -v test_validator test_db test_refine test_plagiarism test_qu
 
 1. Запушьте репозиторий на GitHub (файлы `.env`, `*.db` и личные ключи не должны быть в коммите).
 2. В Streamlit Community Cloud создайте приложение, выберите ветку и точку входа `app.py`.
-3. В настройках приложения откройте Secrets и добавьте:
+3. В Advanced settings выберите Python 3.12 (или 3.13).
+4. Откройте Secrets и добавьте ключи в TOML-формате:
 
    ```toml
    DEEPSEEK_API_KEY = "ваш-ключ"
@@ -116,4 +117,4 @@ python -m unittest -v test_validator test_db test_refine test_plagiarism test_qu
    GROQ_MODEL = "llama-3.3-70b-versatile"
    ```
 
-4. Сохраните Secrets и задеплойте приложение. Зависимости устанавливаются из `requirements.txt`. Для бесплатного запасного пути достаточно задать `GEMINI_API_KEY` и/или `GROQ_API_KEY`. Ключи также можно вводить в сайдбаре — они не записываются на диск.
+5. Сохраните Secrets и задеплойте приложение. Зависимости устанавливаются из `requirements.txt`. Ключи из Secrets читаются через `st.secrets` (функция `get_secret`), поэтому поля в сайдбаре можно оставить пустыми. Для бесплатного запасного пути достаточно задать `GEMINI_API_KEY` и/или `GROQ_API_KEY`. Ключи также можно вводить в сайдбаре — они не записываются на диск.

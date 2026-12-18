@@ -40,6 +40,25 @@ def mask_key(key: str) -> str:
     return "****" + key[-4:]
 
 
+def get_secret(name: str) -> str | None:
+    """Берёт значение из окружения, затем из st.secrets."""
+    value = os.environ.get(name)
+    if value and str(value).strip():
+        return str(value).strip()
+
+    try:
+        import streamlit as st
+
+        secret_value = st.secrets.get(name)
+    except Exception:
+        return None
+
+    if secret_value is None:
+        return None
+    text = str(secret_value).strip()
+    return text or None
+
+
 def _get_ui_key(ui_keys, *names: str) -> str:
     if not ui_keys:
         return ""
@@ -57,13 +76,11 @@ def build_provider_chain(ui_keys: dict | None = None) -> list[dict]:
         name = config["name"]
         env_key = config["env_key"]
         ui_key = _get_ui_key(ui_keys, name, env_key, env_key.lower())
-        api_key = ui_key or (os.environ.get(env_key, "") or "").strip()
+        api_key = ui_key or get_secret(env_key) or ""
         if not api_key:
             continue
 
-        model = (
-            os.environ.get(config["model_env"], "") or ""
-        ).strip() or config["default_model"]
+        model = get_secret(config["model_env"]) or config["default_model"]
         chain.append(
             {
                 "name": name,
