@@ -1,6 +1,6 @@
 # Генератор текстов песен
 
-Приложение на Python + Streamlit для генерации текстов песен через DeepSeek Flash (OpenAI-совместимый API `https://api.deepseek.com`). Пользователь получает ровно два варианта текста, разделённые строкой `---`, без пояснений и разметки для Suno.
+Приложение на Python + Streamlit для генерации текстов песен через OpenAI-совместимые API. Основной провайдер — DeepSeek Flash; при ошибке автоматически используются бесплатные fallback-провайдеры Gemini и Groq. Пользователь получает ровно два варианта текста, разделённые строкой `---`, без пояснений и разметки для Suno.
 
 ## Возможности
 
@@ -11,15 +11,17 @@
 - Режим «Уточнить»: точечная правка одного или обоих вариантов, свободный запрос, поля по пунктам и быстрые чипы.
 - История версий в SQLite: откат последнего изменения и восстановление выбранной версии из истории.
 - Локальная проверка на n-граммы по демо-базе `known_lyrics_demo.json` с дисклеймером в интерфейсе.
+- Автоматический fallback провайдеров: DeepSeek → Gemini → Groq. Ключи можно задать в переменных окружения или в сайдбаре (хранятся только в памяти сессии).
 
 ## Структура проекта
 
 - `app.py` — Streamlit-интерфейс: ввод брифа, генерация, уточнение, история версий и откат.
+- `providers.py` — конфигурация провайдеров и автоматический fallback DeepSeek → Gemini → Groq.
 - `prompts.py` — системные промпты генерации и точечной правки.
 - `validator.py` — валидатор формата, запретов, локальности правок и n-грамм; сборка брифа и запроса на правку.
 - `db.py` — работа с SQLite: сессии, версии текстов, правки.
 - `known_lyrics_demo.json` — локальная демо-база коротких фрагментов для проверки n-грамм.
-- `test_validator.py`, `test_db.py`, `test_refine.py`, `test_plagiarism.py` — тесты.
+- `test_*.py` — тесты (валидатор, БД, уточнение, плагиат, категории, чипы, провайдеры).
 - `requirements.txt` — зависимости (`streamlit`, `openai`).
 - `AGENT_RULES.md` — правила проекта и этапность.
 - `.gitignore` — исключения для локальных файлов и секретов.
@@ -27,7 +29,7 @@
 ## Требования
 
 - Python 3.10+.
-- Действующий ключ DeepSeek API.
+- Действующий ключ хотя бы одного провайдера: DeepSeek, Gemini или Groq.
 
 ## Установка и локальный запуск
 
@@ -37,8 +39,13 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
 export DEEPSEEK_API_KEY="ваш-ключ"
-# опционально:
+# бесплатные fallback-провайдеры (опционально):
+export GEMINI_API_KEY="ваш-ключ"
+export GROQ_API_KEY="ваш-ключ"
+# опционально модели:
 export DEEPSEEK_MODEL="deepseek-flash"
+export GEMINI_MODEL="gemini-2.0-flash"
+export GROQ_MODEL="llama-3.3-70b-versatile"
 
 streamlit run app.py
 ```
@@ -47,15 +54,23 @@ streamlit run app.py
 
 ```powershell
 $env:DEEPSEEK_API_KEY="ваш-ключ"
+$env:GEMINI_API_KEY="ваш-ключ"
+$env:GROQ_API_KEY="ваш-ключ"
 ```
 
 ## Переменные окружения
 
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
-| `DEEPSEEK_API_KEY` | Да | Ключ DeepSeek API. |
+| `DEEPSEEK_API_KEY` | Нет, если есть другой ключ | Ключ DeepSeek API (основной провайдер). |
+| `GEMINI_API_KEY` | Нет, если есть другой ключ | Ключ Gemini (бесплатный fallback). |
+| `GROQ_API_KEY` | Нет, если есть другой ключ | Ключ Groq (бесплатный fallback). |
 | `DEEPSEEK_MODEL` | Нет | Модель, по умолчанию `deepseek-flash`. |
+| `GEMINI_MODEL` | Нет | Модель, по умолчанию `gemini-2.0-flash`. |
+| `GROQ_MODEL` | Нет | Модель, по умолчанию `llama-3.3-70b-versatile`. |
 | `SQLITE_DB_PATH` | Нет | Путь к файлу SQLite, по умолчанию `songwriter.db`. |
+
+Нужен хотя бы один из API-ключей. Порядок fallback: DeepSeek → Gemini → Groq.
 
 ## Тесты
 
@@ -66,13 +81,13 @@ python -m unittest discover -v
 или конкретные файлы:
 
 ```bash
-python -m unittest -v test_validator test_db test_refine test_plagiarism
+python -m unittest -v test_validator test_db test_refine test_plagiarism test_quality test_categories test_chips test_providers
 ```
 
 ## Ограничения и дисклеймеры
 
 - Проверка на плагиат локальная (по демо-базе n-грамм), не является юридической гарантией отсутствия совпадений.
-- Для работы нужен доступ к API DeepSeek и действующий ключ.
+- Для работы нужен доступ к API хотя бы одного провайдера и действующий ключ.
 - История версий хранится в локальном файле SQLite; при его удалении история теряется.
 - Ключи и токены не должны попадать в репозиторий: используйте переменные окружения или Secrets.
 
@@ -84,8 +99,12 @@ python -m unittest -v test_validator test_db test_refine test_plagiarism
 
    ```toml
    DEEPSEEK_API_KEY = "ваш-ключ"
-   # опционально:
+   GEMINI_API_KEY = "ваш-ключ"
+   GROQ_API_KEY = "ваш-ключ"
+   # опционально модели:
    DEEPSEEK_MODEL = "deepseek-flash"
+   GEMINI_MODEL = "gemini-2.0-flash"
+   GROQ_MODEL = "llama-3.3-70b-versatile"
    ```
 
-4. Сохраните Secrets и задеплойте приложение. Зависимости устанавливаются из `requirements.txt`.
+4. Сохраните Secrets и задеплойте приложение. Зависимости устанавливаются из `requirements.txt`. Для бесплатного запасного пути достаточно задать `GEMINI_API_KEY` и/или `GROQ_API_KEY`. Ключи также можно вводить в сайдбаре — они не записываются на диск.

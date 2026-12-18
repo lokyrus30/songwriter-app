@@ -1,8 +1,6 @@
-import os
 import re
 
 import streamlit as st
-from openai import OpenAI
 
 from db import (
     create_session,
@@ -14,6 +12,7 @@ from db import (
     update_session,
 )
 from prompts import SYSTEM_PROMPT_GENERATE, SYSTEM_PROMPT_REFINE
+from providers import build_provider_chain, generate_with_fallback
 from validator import (
     FIELD_DISPLAY_NAMES,
     REFINE_FIELDS,
@@ -165,20 +164,48 @@ def _add_chip(chip_text: str) -> None:
     st.session_state["refine_auto"] = True
 
 
-def _get_api_key() -> str:
-    env_key = os.environ.get("DEEPSEEK_API_KEY")
-    if env_key:
-        return env_key
-    return str(st.session_state.get("api_key_input", "") or "").strip()
+def _get_ui_keys() -> dict[str, str]:
+    return {
+        "deepseek": str(
+            st.session_state.get("api_key_input", "") or ""
+        ).strip(),
+        "gemini": str(
+            st.session_state.get("gemini_api_key_input", "") or ""
+        ).strip(),
+        "groq": str(
+            st.session_state.get("groq_api_key_input", "") or ""
+        ).strip(),
+    }
 
 
 st.set_page_config(page_title="Генератор текстов песен")
 st.title("Генератор текстов песен")
 st.sidebar.text_input(
-    "DeepSeek API Key (если не задан в окружении)",
+    "DeepSeek API Key",
     type="password",
     key="api_key_input",
 )
+st.sidebar.text_input(
+    "Gemini API Key (бесплатный fallback)",
+    type="password",
+    key="gemini_api_key_input",
+)
+st.sidebar.text_input(
+    "Groq API Key (бесплатный fallback)",
+    type="password",
+    key="groq_api_key_input",
+)
+ui_keys = _get_ui_keys()
+available_providers = [
+    provider["display_name"]
+    for provider in build_provider_chain(ui_keys)
+]
+if available_providers:
+    st.sidebar.caption(
+        "Доступные провайдеры: " + ", ".join(available_providers)
+    )
+else:
+    st.sidebar.caption("Доступные провайдеры: нет")
 st.caption(
     "Проверка на плагиат локальная (по демо-базе n-грамм), "
     "не является юридической гарантией отсутствия совпадений."
@@ -214,30 +241,21 @@ if st.button(generate_label, key="generate_button"):
     if not brief.strip():
         st.warning("Введите бриф.")
     else:
-        api_key = _get_api_key()
-        if not api_key:
-            st.error(
-                "Не задан ключ DeepSeek API. Укажите DEEPSEEK_API_KEY "
-                "в окружении или введите ключ в боковой панели."
-            )
+        if not build_provider_chain(ui_keys):
+            st.error("Ключи API не заданы ни для одного провайдера")
         else:
-            model = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
-            client = OpenAI(base_url="https://api.deepseek.com", api_key=api_key)
             user_message = brief
             last_reason = ""
             result = None
 
             for attempt in range(1, MAX_ATTEMPTS + 1):
                 try:
-                    response = client.chat.completions.create(
-                        model=model,
-                        messages=[
-                            {"role": "system", "content": SYSTEM_PROMPT_GENERATE},
-                            {"role": "user", "content": user_message},
-                        ],
+                    raw = generate_with_fallback(
+                        SYSTEM_PROMPT_GENERATE,
+                        user_message,
+                        ui_keys=ui_keys,
                         temperature=0.8,
                     )
-                    raw = response.choices[0].message.content or ""
                 except Exception as exc:
                     st.error(f"Ошибка при обращении к API: {exc}")
                     last_reason = ""
@@ -455,43 +473,20 @@ if variants:
                         effective_brief, target, old_texts, refine_request
                     )
 
-                    api_key = _get_api_key()
-                    if not api_key:
-                        st.error(
-                            "Не задан ключ DeepSeek API. Укажите "
-                            "DEEPSEEK_API_KEY в окружении или введите "
-                            "ключ в боковой панели."
-                        )
+                    if not build_provider_chain(ui_keys):
+                        st.error("Ключи API не заданы ни для одного провайдера")
                     else:
-                        model = os.environ.get(
-                            "DEEPSEEK_MODEL", "deepseek-flash"
-                        )
-                        client = OpenAI(
-                            base_url="https://api.deepseek.com",
-                            api_key=api_key,
-                        )
                         user_message = base_user_message
                         result = None
                         last_reason = ""
 
                         for attempt in range(1, MAX_ATTEMPTS + 1):
                             try:
-                                response = client.chat.completions.create(
-                                    model=model,
-                                    messages=[
-                                        {
-                                            "role": "system",
-                                            "content": SYSTEM_PROMPT_REFINE,
-                                        },
-                                        {
-                                            "role": "user",
-                                            "content": user_message,
-                                        },
-                                    ],
+                                raw = generate_with_fallback(
+                                    SYSTEM_PROMPT_REFINE,
+                                    user_message,
+                                    ui_keys=ui_keys,
                                     temperature=0.8,
-                                )
-                                raw = (
-                                    response.choices[0].message.content or ""
                                 )
                             except Exception as exc:
                                 st.error(
