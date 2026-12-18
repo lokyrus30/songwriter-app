@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import tempfile
@@ -10,7 +11,9 @@ from db import (
     get_history,
     init_db,
     rollback_last,
+    save_edit,
     save_variant,
+    update_session,
 )
 
 
@@ -79,6 +82,31 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(
             get_current_variants(session_id), {1: "сохранённый текст"}
         )
+
+    def test_save_edit_and_update_session(self):
+        session_id = create_session("бриф")
+        save_edit(session_id, "1", "Сделай проще", "refine")
+        update_session(
+            session_id,
+            forbidden=["дождь"],
+            category_none=["Сезон/погода"],
+        )
+
+        with sqlite3.connect(self._db_path) as conn:
+            forbidden_json, category_json = conn.execute(
+                "SELECT forbidden_json, category_none_json "
+                "FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            edit = conn.execute(
+                "SELECT target, request_text, mode "
+                "FROM edits WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+
+        self.assertEqual(json.loads(forbidden_json), ["дождь"])
+        self.assertEqual(json.loads(category_json), ["Сезон/погода"])
+        self.assertEqual(edit, ("1", "Сделай проще", "refine"))
 
 
 if __name__ == "__main__":

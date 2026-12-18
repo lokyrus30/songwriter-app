@@ -1,3 +1,4 @@
+import difflib
 import re
 
 _SEPARATOR_RE = re.compile(r"^\s*---\s*$", re.MULTILINE)
@@ -13,7 +14,7 @@ _FORBIDDEN_MARKUP = [
 ]
 
 _HEADING_RE = re.compile(
-    r"(?mi)^\s*(?:вариант\s*[12]|вот\s+текст|изменено|куплет(?:\s+\d+)?|припев)\s*[:.\-—]?\s*$"
+    r"(?mi)^\s*(?:вариант\s*[12]|вот\s+текст|изменено|было|стало|куплет(?:\s+\d+)?|припев)\s*[:.\-—]?\s*$"
 )
 
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
@@ -28,6 +29,15 @@ STRUCTURED_FIELDS = (
     "Движение",
     "Детали",
     "Запрещённые слова",
+)
+
+REFINE_FIELDS = (
+    "Что оставить",
+    "Что заменить",
+    "Что добавить",
+    "Что убрать",
+    "Сдвиг настроения",
+    "Запреты",
 )
 
 _NONE_MARKERS = {
@@ -111,9 +121,8 @@ def _category_marked_none(brief: str, field: str) -> bool:
         )
         if match:
             value = match.group(1).strip()
-            if "(запрещено)" in value.lower():
+            if "(запрещено)" in value.lower() or is_none_marker(value):
                 return True
-            return is_none_marker(value)
     return False
 
 
@@ -219,3 +228,103 @@ def check_two_texts(text: str, brief: str) -> tuple[bool, str]:
         return False, "варианты слишком похожи"
 
     return True, "ok"
+
+
+def check_refine_output(
+    new_text: str, brief: str, target: str
+) -> tuple[bool, str]:
+    """Проверяет ответ модели в режиме точечной правки."""
+    text = new_text.strip()
+    target = str(target)
+
+    if target == "both":
+        separators = _SEPARATOR_RE.findall(text)
+        if len(separators) != 1:
+            return False, "нужно ровно два текста, разделённых строкой ---"
+        parts = _SEPARATOR_RE.split(text)
+        if len(parts) != 2:
+            return False, "нужно ровно два текста, разделённых строкой ---"
+        first, second = parts[0].strip(), parts[1].strip()
+        if len(first) < 80:
+            return False, "первый вариант слишком короткий (меньше 80 символов)"
+        if len(second) < 80:
+            return False, "второй вариант слишком короткий (меньше 80 символов)"
+    elif target in ("1", "2"):
+        if _SEPARATOR_RE.search(text) or "---" in text:
+            return False, "для правки одного варианта разделитель --- не нужен"
+        if len(text) < 80:
+            return False, "исправленный текст слишком короткий (меньше 80 символов)"
+    else:
+        return False, "неизвестная цель правки"
+
+    for pattern, label in _FORBIDDEN_MARKUP:
+        if pattern.search(text):
+            return False, f"запрещённая разметка для Suno: {label}"
+
+    heading = _HEADING_RE.search(text)
+    if heading:
+        return False, f"запрещённые пояснения или заголовок: {heading.group(0).strip()}"
+
+    for word in extract_forbidden(brief):
+        if _contains_phrase(text, word):
+            return False, f"использовано запрещённое слово: {word}"
+
+    category_ok, category_reason = check_forbidden_categories(text, brief)
+    if not category_ok:
+        return False, category_reason
+
+    return True, "ok"
+
+
+def check_local_edit(old_text: str, new_text: str) -> tuple[bool, str]:
+    """Проверяет, что точечная правка изменила не более половины строк."""
+    old_lines = [line.strip() for line in old_text.splitlines()]
+    new_lines = [line.strip() for line in new_text.splitlines()]
+
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+    changed = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        changed += max(i2 - i1, j2 - j1)
+
+    total = max(len(old_lines), len(new_lines))
+    if total == 0:
+        return True, "ok"
+    if changed / total > 0.5:
+        return False, "слишком много изменений, правь только указанное"
+    return True, "ok"
+
+
+_REFINE_TARGET_LABELS = {
+    "1": "первый вариант",
+    "2": "второй вариант",
+    "both": "оба варианта",
+}
+
+
+def build_refine_request(
+    target: str, free_text: str, fields: dict | None = None
+) -> str:
+    """Собирает текст запроса на правку из свободного текста и полей."""
+    target_key = str(target)
+    label = _REFINE_TARGET_LABELS.get(target_key, target_key)
+    lines = [f"Цель правки: {label}."]
+
+    free = (free_text or "").strip()
+    if free:
+        lines.append(f"Запрос: {free}")
+
+    if fields:
+        for field in REFINE_FIELDS:
+            value = str(fields.get(field, "") or "").strip()
+            if not value or is_none_marker(value):
+                continue
+            if field == "Запреты":
+                words = _parse_word_list(value)
+                if words:
+                    lines.append("Запреты: " + ", ".join(words))
+            else:
+                lines.append(f"{field}: {value}")
+
+    return "\n".join(lines)

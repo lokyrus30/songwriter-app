@@ -137,3 +137,43 @@ def rollback_last(session_id: int, slot: int) -> str | None:
     if len(rows) < 2:
         return None
     return rows[1]["text"]
+
+
+def save_edit(
+    session_id: int, target: str, request_text: str, mode: str
+) -> int:
+    now = _now()
+    with closing(_connect()) as conn:
+        with conn:
+            cursor = conn.execute(
+                "INSERT INTO edits "
+                "(session_id, target, request_text, mode, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (session_id, target, request_text, mode, now),
+            )
+            return cursor.lastrowid
+
+
+def update_session(
+    session_id: int,
+    forbidden: list | None = None,
+    category_none: list | None = None,
+) -> None:
+    updates = []
+    params: list = []
+    if forbidden is not None:
+        updates.append("forbidden_json = ?")
+        params.append(json.dumps(forbidden, ensure_ascii=False))
+    if category_none is not None:
+        updates.append("category_none_json = ?")
+        params.append(json.dumps(category_none, ensure_ascii=False))
+    if not updates:
+        return
+
+    params.append(session_id)
+    with closing(_connect()) as conn:
+        with conn:
+            conn.execute(
+                f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )

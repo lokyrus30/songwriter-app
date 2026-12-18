@@ -9,12 +9,18 @@ from db import (
     get_history,
     init_db,
     rollback_last,
+    save_edit,
     save_variant,
+    update_session,
 )
-from prompts import SYSTEM_PROMPT_GENERATE
+from prompts import SYSTEM_PROMPT_GENERATE, SYSTEM_PROMPT_REFINE
 from validator import (
+    REFINE_FIELDS,
     STRUCTURED_FIELDS,
     build_brief,
+    build_refine_request,
+    check_local_edit,
+    check_refine_output,
     check_two_texts,
     extract_forbidden,
     is_none_marker,
@@ -22,6 +28,24 @@ from validator import (
 
 MAX_ATTEMPTS = 3
 _SEPARATOR_RE = re.compile(r"(?m)^\s*---\s*$")
+
+REFINE_TARGETS = {
+    "Вариант 1": "1",
+    "Вариант 2": "2",
+    "Оба варианта": "both",
+}
+
+QUICK_REFINE_CHIPS = (
+    "Убери пафос",
+    "Сделай разговорнее",
+    "Сделай образнее",
+    "Усиль припев",
+    "Сократи припев",
+    "Добавь деталь",
+    "Сделай мрачнее",
+    "Сделай светлее",
+    "Убери любые упоминания сезона",
+)
 
 
 def _category_none_from_brief(brief: str) -> list[str]:
@@ -40,6 +64,99 @@ def _category_none_from_brief(brief: str) -> list[str]:
     return result
 
 
+def _dedupe(items: list[str]) -> list[str]:
+    result = []
+    for item in items:
+        if item not in result:
+            result.append(item)
+    return result
+
+
+def _merge_unique(existing: list[str], additions: list[str]) -> list[str]:
+    return _dedupe(list(existing) + list(additions))
+
+
+def _effective_brief(
+    base_brief: str, forbidden: list[str], category_none: list[str]
+) -> str:
+    parts = []
+    if base_brief.strip():
+        parts.append(base_brief.strip())
+    if forbidden:
+        parts.append("Запрещённые слова: " + ", ".join(forbidden))
+    for category in category_none:
+        parts.append(f"{category}: нет (запрещено)")
+    return "\n".join(parts)
+
+
+def _collect_new_restrictions(
+    refine_request: str, fields: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    new_forbidden: list[str] = []
+    new_categories: list[str] = []
+
+    bans_value = str(fields.get("Запреты", "") or "").strip()
+    if bans_value and not is_none_marker(bans_value):
+        new_forbidden.extend(
+            extract_forbidden("Запрещённые слова: " + bans_value)
+        )
+        bans_lower = bans_value.lower().replace("ё", "е")
+        if "сезон" in bans_lower or "погод" in bans_lower:
+            new_categories.append("Сезон/погода")
+
+    new_forbidden.extend(extract_forbidden(refine_request))
+
+    lowered = refine_request.lower().replace("ё", "е")
+    if "сезон" in lowered and any(
+        marker in lowered
+        for marker in (
+            "убери",
+            "убрать",
+            "удали",
+            "удалить",
+            "не упоминай",
+            "без упоминаний",
+        )
+    ):
+        new_categories.append("Сезон/погода")
+
+    return _dedupe(new_forbidden), _dedupe(new_categories)
+
+
+def _refine_user_message(
+    effective_brief: str,
+    target: str,
+    old_texts: dict[int, str],
+    refine_request: str,
+) -> str:
+    target_labels = {
+        "1": "первый вариант",
+        "2": "второй вариант",
+        "both": "оба варианта",
+    }
+    lines = [
+        f"Цель правки: {target_labels.get(target, target)}.",
+        "",
+        "Бриф:",
+        effective_brief,
+        "",
+    ]
+    if 1 in old_texts:
+        lines.extend(["Текст 1:", old_texts[1].strip(), ""])
+    if 2 in old_texts:
+        lines.extend(["Текст 2:", old_texts[2].strip(), ""])
+    lines.extend(["Запрос на правку:", refine_request])
+    return "\n".join(lines)
+
+
+def _add_chip(chip_text: str) -> None:
+    current = str(st.session_state.get("refine_free_text", "") or "")
+    st.session_state["refine_free_text"] = (
+        current + "\n" + chip_text
+    ).strip()
+    st.session_state["refine_auto"] = True
+
+
 st.set_page_config(page_title="Генератор текстов песен")
 st.title("Генератор текстов песен")
 init_db()
@@ -50,6 +167,10 @@ if "variants" not in st.session_state:
     st.session_state["variants"] = {}
 if "active_version_ids" not in st.session_state:
     st.session_state["active_version_ids"] = {}
+if "forbidden" not in st.session_state:
+    st.session_state["forbidden"] = []
+if "category_none" not in st.session_state:
+    st.session_state["category_none"] = []
 
 mode = st.radio("Способ ввода", ["Свободно", "По пунктам"])
 
@@ -62,7 +183,10 @@ else:
         fields[field] = st.text_input(field)
     brief = build_brief(fields)
 
-if st.button("Сгенерировать"):
+has_variants = bool(st.session_state.get("variants"))
+generate_label = "Перегенерировать" if has_variants else "Сгенерировать"
+
+if st.button(generate_label, key="generate_button"):
     if not brief.strip():
         st.warning("Введите бриф.")
     else:
@@ -118,13 +242,17 @@ if st.button("Сгенерировать"):
                         session_id is None
                         or st.session_state.get("session_brief") != brief
                     ):
+                        initial_forbidden = extract_forbidden(brief)
+                        initial_categories = _category_none_from_brief(brief)
                         session_id = create_session(
                             brief,
-                            forbidden=extract_forbidden(brief),
-                            category_none=_category_none_from_brief(brief),
+                            forbidden=initial_forbidden,
+                            category_none=initial_categories,
                         )
                         st.session_state["session_id"] = session_id
                         st.session_state["session_brief"] = brief
+                        st.session_state["forbidden"] = initial_forbidden
+                        st.session_state["category_none"] = initial_categories
                         st.session_state["variants"] = {}
                         st.session_state["active_version_ids"] = {}
 
@@ -217,3 +345,206 @@ with st.expander("История версий"):
                     st.session_state["active_version_ids"][item["slot"]] = item["id"]
                     st.session_state["ui_rev"] += 1
                     st.rerun()
+
+if variants:
+    with st.expander("Уточнить"):
+        target_label = st.radio(
+            "Что править",
+            list(REFINE_TARGETS.keys()),
+            key="refine_target",
+        )
+        refine_free = st.text_area(
+            "Запрос на правку", key="refine_free_text", height=100
+        )
+
+        chip_columns = st.columns(2)
+        for index, chip in enumerate(QUICK_REFINE_CHIPS):
+            with chip_columns[index % 2]:
+                st.button(
+                    chip,
+                    key=f"chip_{index}",
+                    on_click=_add_chip,
+                    args=(chip,),
+                )
+
+        refine_fields = {}
+        for field in REFINE_FIELDS:
+            refine_fields[field] = st.text_input(
+                field, key=f"refine_field_{field}"
+            )
+
+        apply_clicked = st.button("Применить правку", key="apply_refine")
+        auto_apply = st.session_state.pop("refine_auto", False)
+
+        if apply_clicked or auto_apply:
+            target = REFINE_TARGETS[target_label]
+            refine_request = build_refine_request(
+                target, refine_free, refine_fields
+            )
+            has_request = bool(refine_free.strip()) or any(
+                str(value).strip() for value in refine_fields.values()
+            )
+            if not has_request:
+                st.warning("Опишите правку или выберите быстрый чип.")
+            else:
+                current_session_id = st.session_state.get("session_id")
+                current_variants = st.session_state.get("variants", {})
+                needed_slots = (
+                    [1, 2] if target == "both" else [int(target)]
+                )
+                if current_session_id is None or any(
+                    not current_variants.get(slot) for slot in needed_slots
+                ):
+                    st.warning(
+                        "Для выбранного варианта нет текста. "
+                        "Сначала сгенерируйте тексты."
+                    )
+                else:
+                    old_texts = {
+                        slot: current_variants[slot] for slot in needed_slots
+                    }
+                    base_brief = (
+                        st.session_state.get("session_brief") or brief
+                    )
+                    current_forbidden = list(
+                        st.session_state.get("forbidden", [])
+                    )
+                    current_categories = list(
+                        st.session_state.get("category_none", [])
+                    )
+                    new_forbidden, new_categories = (
+                        _collect_new_restrictions(
+                            refine_request, refine_fields
+                        )
+                    )
+                    pending_forbidden = _merge_unique(
+                        current_forbidden, new_forbidden
+                    )
+                    pending_categories = _merge_unique(
+                        current_categories, new_categories
+                    )
+                    effective_brief = _effective_brief(
+                        base_brief, pending_forbidden, pending_categories
+                    )
+                    base_user_message = _refine_user_message(
+                        effective_brief, target, old_texts, refine_request
+                    )
+
+                    api_key = os.environ.get("DEEPSEEK_API_KEY")
+                    if not api_key:
+                        st.error(
+                            "Не задана переменная окружения DEEPSEEK_API_KEY. "
+                            "Установите ключ и перезапустите приложение."
+                        )
+                    else:
+                        model = os.environ.get(
+                            "DEEPSEEK_MODEL", "deepseek-flash"
+                        )
+                        client = OpenAI(
+                            base_url="https://api.deepseek.com",
+                            api_key=api_key,
+                        )
+                        user_message = base_user_message
+                        result = None
+                        last_reason = ""
+
+                        for attempt in range(1, MAX_ATTEMPTS + 1):
+                            try:
+                                response = client.chat.completions.create(
+                                    model=model,
+                                    messages=[
+                                        {
+                                            "role": "system",
+                                            "content": SYSTEM_PROMPT_REFINE,
+                                        },
+                                        {
+                                            "role": "user",
+                                            "content": user_message,
+                                        },
+                                    ],
+                                    temperature=0.8,
+                                )
+                                raw = (
+                                    response.choices[0].message.content or ""
+                                )
+                            except Exception as exc:
+                                st.error(
+                                    f"Ошибка при обращении к API: {exc}"
+                                )
+                                last_reason = ""
+                                break
+
+                            ok, reason = check_refine_output(
+                                raw, effective_brief, target
+                            )
+                            if ok and target in ("1", "2"):
+                                local_ok, local_reason = check_local_edit(
+                                    old_texts[int(target)], raw
+                                )
+                                if not local_ok:
+                                    ok, reason = False, local_reason
+
+                            if ok:
+                                result = raw
+                                break
+
+                            last_reason = reason
+                            if attempt < MAX_ATTEMPTS:
+                                user_message = (
+                                    f"{base_user_message}\n\n"
+                                    f"Исправь ошибки: {reason}. "
+                                    "Верни только исправленный текст "
+                                    "в требуемом формате."
+                                )
+
+                        if result is not None:
+                            if target == "both":
+                                parts = _SEPARATOR_RE.split(result.strip())
+                                new_texts = {
+                                    1: parts[0].strip(),
+                                    2: parts[1].strip(),
+                                }
+                            else:
+                                new_texts = {
+                                    int(target): result.strip()
+                                }
+
+                            for slot, text_value in new_texts.items():
+                                version_id = save_variant(
+                                    current_session_id, slot, text_value
+                                )
+                                st.session_state["variants"][
+                                    slot
+                                ] = text_value
+                                st.session_state["active_version_ids"][
+                                    slot
+                                ] = version_id
+
+                            save_edit(
+                                current_session_id,
+                                target,
+                                refine_request,
+                                "refine",
+                            )
+
+                            if new_forbidden or new_categories:
+                                st.session_state["forbidden"] = (
+                                    pending_forbidden
+                                )
+                                st.session_state["category_none"] = (
+                                    pending_categories
+                                )
+                                update_session(
+                                    current_session_id,
+                                    forbidden=pending_forbidden,
+                                    category_none=pending_categories,
+                                )
+
+                            st.session_state["ui_rev"] += 1
+                            st.rerun()
+                        elif last_reason:
+                            st.error(
+                                f"Не удалось применить правку за "
+                                f"{MAX_ATTEMPTS} попытки. "
+                                f"Последняя причина: {last_reason}"
+                            )
