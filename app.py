@@ -4,6 +4,9 @@ import streamlit as st
 from openai import OpenAI
 
 from prompts import SYSTEM_PROMPT_GENERATE
+from validator import check_two_texts
+
+MAX_ATTEMPTS = 3
 
 st.set_page_config(page_title="Генератор текстов песен")
 st.title("Генератор текстов песен")
@@ -23,20 +26,42 @@ if st.button("Сгенерировать"):
         else:
             model = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
             client = OpenAI(base_url="https://api.deepseek.com", api_key=api_key)
-            try:
-                response = client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {"role": "system", "content": SYSTEM_PROMPT_GENERATE},
-                        {"role": "user", "content": brief},
-                    ],
-                    temperature=0.8,
+            user_message = brief
+            last_reason = ""
+            result = None
+
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                try:
+                    response = client.chat.completions.create(
+                        model=model,
+                        messages=[
+                            {"role": "system", "content": SYSTEM_PROMPT_GENERATE},
+                            {"role": "user", "content": user_message},
+                        ],
+                        temperature=0.8,
+                    )
+                    raw = response.choices[0].message.content or ""
+                except Exception as exc:
+                    st.error(f"Ошибка при обращении к API: {exc}")
+                    break
+
+                ok, reason = check_two_texts(raw, brief)
+                if ok:
+                    result = raw
+                    break
+
+                last_reason = reason
+                if attempt < MAX_ATTEMPTS:
+                    user_message = (
+                        f"{brief}\n\n"
+                        f"Исправь ошибки: {reason}. "
+                        "Верни строго два текста с разделителем ---."
+                    )
+
+            if result is not None:
+                st.text_area("Ответ модели", result, height=400)
+            elif last_reason:
+                st.error(
+                    f"Не удалось получить корректные тексты за {MAX_ATTEMPTS} попытки. "
+                    f"Последняя причина: {last_reason}"
                 )
-                content = response.choices[0].message.content
-            except Exception as exc:
-                st.error(f"Ошибка при обращении к API: {exc}")
-            else:
-                if not content or not content.strip():
-                    st.error("API вернул пустой ответ.")
-                else:
-                    st.text_area("Ответ модели", content, height=400)
