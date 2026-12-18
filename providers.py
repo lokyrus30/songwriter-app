@@ -13,6 +13,18 @@ PROVIDER_CONFIG = (
         "base_url": "https://api.deepseek.com",
     },
     {
+        "name": "openrouter",
+        "display_name": "OpenRouter",
+        "env_key": "OPENROUTER_API_KEY",
+        "model_env": "OPENROUTER_MODEL",
+        "default_model": "deepseek/deepseek-r1:free",
+        "base_url": "https://openrouter.ai/api/v1",
+        "default_headers": {
+            "HTTP-Referer": "https://songwriter-app.streamlit.app",
+            "X-Title": "Songwriter App",
+        },
+    },
+    {
         "name": "gemini",
         "display_name": "Gemini",
         "env_key": "GEMINI_API_KEY",
@@ -89,6 +101,7 @@ def build_provider_chain(ui_keys: dict | None = None) -> list[dict]:
                 "masked_key": mask_key(api_key),
                 "base_url": config["base_url"],
                 "model": model,
+                "default_headers": config.get("default_headers", {}),
             }
         )
     return chain
@@ -122,11 +135,14 @@ def generate_with_fallback(
     failures = []
     for provider in chain:
         try:
-            client = OpenAI(
-                base_url=provider["base_url"],
-                api_key=provider["api_key"],
-                timeout=60,
-            )
+            client_kwargs = {
+                "base_url": provider["base_url"],
+                "api_key": provider["api_key"],
+                "timeout": 60,
+            }
+            if provider.get("default_headers"):
+                client_kwargs["default_headers"] = provider["default_headers"]
+            client = OpenAI(**client_kwargs)
             response = client.chat.completions.create(
                 model=provider["model"],
                 messages=[

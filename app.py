@@ -179,6 +179,13 @@ def _get_ui_keys() -> dict[str, str]:
             or get_secret("DEEPSEEK_API_KEY")
             or ""
         ),
+        "openrouter": (
+            str(
+                st.session_state.get("openrouter_api_key_input", "") or ""
+            ).strip()
+            or get_secret("OPENROUTER_API_KEY")
+            or ""
+        ),
         "gemini": (
             str(
                 st.session_state.get("gemini_api_key_input", "") or ""
@@ -200,6 +207,11 @@ st.sidebar.text_input(
     "DeepSeek API Key",
     type="password",
     key="api_key_input",
+)
+st.sidebar.text_input(
+    "OpenRouter API Key (бесплатный fallback)",
+    type="password",
+    key="openrouter_api_key_input",
 )
 st.sidebar.text_input(
     "Gemini API Key (бесплатный fallback)",

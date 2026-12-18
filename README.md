@@ -1,6 +1,6 @@
 # Генератор текстов песен
 
-Приложение на Python + Streamlit для генерации текстов песен через OpenAI-совместимые API. Основной провайдер — DeepSeek Flash; при ошибке автоматически используются бесплатные fallback-провайдеры Gemini и Groq. Пользователь получает ровно два варианта текста, разделённые строкой `---`, без пояснений и разметки для Suno.
+Приложение на Python + Streamlit для генерации текстов песен через OpenAI-совместимые API. Основной провайдер — DeepSeek Flash; при ошибке автоматически используются бесплатные fallback-провайдеры OpenRouter, Gemini и Groq. Пользователь получает ровно два варианта текста, разделённые строкой `---`, без пояснений и разметки для Suno.
 
 ## Возможности
 
@@ -11,7 +11,7 @@
 - Режим «Уточнить»: точечная правка одного или обоих вариантов, свободный запрос, поля по пунктам и быстрые чипы.
 - История версий в SQLite: откат последнего изменения и восстановление выбранной версии из истории.
 - Локальная проверка на n-граммы по демо-базе `known_lyrics_demo.json` с дисклеймером в интерфейсе.
-- Автоматический fallback провайдеров: DeepSeek → Gemini → Groq. Ключи можно задать в переменных окружения или в сайдбаре (хранятся только в памяти сессии).
+- Автоматический fallback провайдеров: DeepSeek → OpenRouter → Gemini → Groq. Ключи можно задать в переменных окружения или в сайдбаре (хранятся только в памяти сессии).
 
 ## Экспорт
 
@@ -24,7 +24,7 @@
 ## Структура проекта
 
 - `app.py` — Streamlit-интерфейс: ввод брифа, генерация, уточнение, история версий и откат.
-- `providers.py` — конфигурация провайдеров и автоматический fallback DeepSeek → Gemini → Groq.
+- `providers.py` — конфигурация провайдеров и автоматический fallback DeepSeek → OpenRouter → Gemini → Groq.
 - `exporter.py` — экспорт текстов в TXT, Markdown, JSON и ZIP.
 - `prompts.py` — системные промпты генерации и точечной правки.
 - `validator.py` — валидатор формата, запретов, локальности правок и n-грамм; сборка брифа и запроса на правку.
@@ -38,7 +38,7 @@
 ## Требования
 
 - Python 3.10+.
-- Действующий ключ хотя бы одного провайдера: DeepSeek, Gemini или Groq.
+- Действующий ключ хотя бы одного провайдера: DeepSeek, OpenRouter, Gemini или Groq.
 
 ## Установка и локальный запуск
 
@@ -49,10 +49,12 @@ pip install -r requirements.txt
 
 export DEEPSEEK_API_KEY="ваш-ключ"
 # бесплатные fallback-провайдеры (опционально):
+export OPENROUTER_API_KEY="ваш-ключ"
 export GEMINI_API_KEY="ваш-ключ"
 export GROQ_API_KEY="ваш-ключ"
 # опционально модели:
 export DEEPSEEK_MODEL="deepseek-flash"
+export OPENROUTER_MODEL="deepseek/deepseek-r1:free"
 export GEMINI_MODEL="gemini-2.0-flash"
 export GROQ_MODEL="llama-3.3-70b-versatile"
 
@@ -63,6 +65,7 @@ streamlit run app.py
 
 ```powershell
 $env:DEEPSEEK_API_KEY="ваш-ключ"
+$env:OPENROUTER_API_KEY="ваш-ключ"
 $env:GEMINI_API_KEY="ваш-ключ"
 $env:GROQ_API_KEY="ваш-ключ"
 ```
@@ -72,14 +75,18 @@ $env:GROQ_API_KEY="ваш-ключ"
 | Переменная | Обязательна | Описание |
 | --- | --- | --- |
 | `DEEPSEEK_API_KEY` | Нет, если есть другой ключ | Ключ DeepSeek API (основной провайдер). |
+| `OPENROUTER_API_KEY` | Нет, если есть другой ключ | Ключ OpenRouter (бесплатный fallback). |
 | `GEMINI_API_KEY` | Нет, если есть другой ключ | Ключ Gemini (бесплатный fallback). |
 | `GROQ_API_KEY` | Нет, если есть другой ключ | Ключ Groq (бесплатный fallback). |
 | `DEEPSEEK_MODEL` | Нет | Модель, по умолчанию `deepseek-flash`. |
+| `OPENROUTER_MODEL` | Нет | Модель, по умолчанию `deepseek/deepseek-r1:free`. |
 | `GEMINI_MODEL` | Нет | Модель, по умолчанию `gemini-2.0-flash`. |
 | `GROQ_MODEL` | Нет | Модель, по умолчанию `llama-3.3-70b-versatile`. |
 | `SQLITE_DB_PATH` | Нет | Путь к файлу SQLite, по умолчанию `songwriter.db`. |
 
-Нужен хотя бы один из API-ключей. Порядок fallback: DeepSeek → Gemini → Groq.
+Нужен хотя бы один из API-ключей. Порядок fallback: DeepSeek → OpenRouter → Gemini → Groq.
+
+OpenRouter даёт бесплатные модели с суффиксом `:free`. Ключ берётся на https://openrouter.ai/keys, модель по умолчанию — `deepseek/deepseek-r1:free`; её можно переопределить через `OPENROUTER_MODEL`.
 
 ## Тесты
 
@@ -109,12 +116,14 @@ python -m unittest -v test_validator test_db test_refine test_plagiarism test_qu
 
    ```toml
    DEEPSEEK_API_KEY = "ваш-ключ"
+   OPENROUTER_API_KEY = "ваш-ключ"
    GEMINI_API_KEY = "ваш-ключ"
    GROQ_API_KEY = "ваш-ключ"
    # опционально модели:
    DEEPSEEK_MODEL = "deepseek-flash"
+   OPENROUTER_MODEL = "deepseek/deepseek-r1:free"
    GEMINI_MODEL = "gemini-2.0-flash"
    GROQ_MODEL = "llama-3.3-70b-versatile"
    ```
 
-5. Сохраните Secrets и задеплойте приложение. Зависимости устанавливаются из `requirements.txt`. Ключи из Secrets читаются через `st.secrets` (функция `get_secret`), поэтому поля в сайдбаре можно оставить пустыми. Для бесплатного запасного пути достаточно задать `GEMINI_API_KEY` и/или `GROQ_API_KEY`. Ключи также можно вводить в сайдбаре — они не записываются на диск.
+5. Сохраните Secrets и задеплойте приложение. Зависимости устанавливаются из `requirements.txt`. Ключи из Secrets читаются через `st.secrets` (функция `get_secret`), поэтому поля в сайдбаре можно оставить пустыми. Для бесплатного запасного пути достаточно задать `OPENROUTER_API_KEY`, `GEMINI_API_KEY` и/или `GROQ_API_KEY`. Ключи также можно вводить в сайдбаре — они не записываются на диск.

@@ -24,10 +24,17 @@ def _make_fake_openai(behavior):
         calls = []
         requests = []
 
-        def __init__(self, base_url=None, api_key=None, timeout=None):
+        def __init__(
+            self,
+            base_url=None,
+            api_key=None,
+            timeout=None,
+            default_headers=None,
+        ):
             self.base_url = base_url
             self.api_key = api_key
             self.timeout = timeout
+            self.default_headers = default_headers
             self.chat = SimpleNamespace(
                 completions=SimpleNamespace(create=self._create)
             )
@@ -92,6 +99,7 @@ class ProviderTests(unittest.TestCase):
     def test_chain_order_and_defaults(self):
         env = {
             "DEEPSEEK_API_KEY": "ds-secret",
+            "OPENROUTER_API_KEY": "or-secret",
             "GEMINI_API_KEY": "gem-secret",
             "GROQ_API_KEY": "groq-secret",
         }
@@ -100,19 +108,31 @@ class ProviderTests(unittest.TestCase):
 
         self.assertEqual(
             [provider["name"] for provider in chain],
-            ["deepseek", "gemini", "groq"],
+            ["deepseek", "openrouter", "gemini", "groq"],
         )
         self.assertEqual(chain[0]["base_url"], "https://api.deepseek.com")
         self.assertEqual(
             chain[1]["base_url"],
+            "https://openrouter.ai/api/v1",
+        )
+        self.assertEqual(
+            chain[2]["base_url"],
             "https://generativelanguage.googleapis.com/v1beta/openai/",
         )
         self.assertEqual(
-            chain[2]["base_url"], "https://api.groq.com/openai/v1"
+            chain[3]["base_url"], "https://api.groq.com/openai/v1"
         )
         self.assertEqual(chain[0]["model"], "deepseek-flash")
-        self.assertEqual(chain[1]["model"], "gemini-2.0-flash")
-        self.assertEqual(chain[2]["model"], "llama-3.3-70b-versatile")
+        self.assertEqual(chain[1]["model"], "deepseek/deepseek-r1:free")
+        self.assertEqual(chain[2]["model"], "gemini-2.0-flash")
+        self.assertEqual(chain[3]["model"], "llama-3.3-70b-versatile")
+        self.assertEqual(
+            chain[1]["default_headers"],
+            {
+                "HTTP-Referer": "https://songwriter-app.streamlit.app",
+                "X-Title": "Songwriter App",
+            },
+        )
 
     def test_chain_skips_providers_without_keys(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -130,6 +150,34 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(chain[0]["api_key"], "ui-deepseek")
         self.assertEqual(chain[0]["masked_key"], "****seek")
         self.assertEqual(chain[1]["api_key"], "env-gemini")
+
+    def test_only_openrouter_key_selects_openrouter(self):
+        env = {"OPENROUTER_API_KEY": "or-secret"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            chain = build_provider_chain()
+        self.assertEqual(
+            [provider["name"] for provider in chain], ["openrouter"]
+        )
+        self.assertEqual(
+            chain[0]["base_url"], "https://openrouter.ai/api/v1"
+        )
+        self.assertEqual(
+            chain[0]["model"], "deepseek/deepseek-r1:free"
+        )
+        self.assertEqual(chain[0]["masked_key"], "****cret")
+
+    def test_openrouter_uses_streamlit_secrets(self):
+        secrets = {
+            "OPENROUTER_API_KEY": "or-secret",
+            "OPENROUTER_MODEL": "custom/model:free",
+        }
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch(
+            "streamlit.secrets", secrets
+        ):
+            chain = build_provider_chain()
+        self.assertEqual(chain[0]["name"], "openrouter")
+        self.assertEqual(chain[0]["api_key"], "or-secret")
+        self.assertEqual(chain[0]["model"], "custom/model:free")
 
     def test_model_env_override(self):
         env = {
@@ -181,11 +229,12 @@ class ProviderTests(unittest.TestCase):
             seen_keys.append(client.api_key)
             if client.api_key == "ds-secret":
                 raise RuntimeError("401 unauthorized")
-            return _response("ответ gemini")
+            return _response("ответ openrouter")
 
         fake_openai = _make_fake_openai(behavior)
         env = {
             "DEEPSEEK_API_KEY": "ds-secret",
+            "OPENROUTER_API_KEY": "or-secret",
             "GEMINI_API_KEY": "gem-secret",
             "GROQ_API_KEY": "groq-secret",
         }
@@ -194,13 +243,41 @@ class ProviderTests(unittest.TestCase):
         ):
             result = generate_with_fallback("sys", "usr")
 
-        self.assertEqual(result, "ответ gemini")
-        self.assertEqual(seen_keys, ["ds-secret", "gem-secret"])
+        self.assertEqual(result, "ответ openrouter")
+        self.assertEqual(seen_keys, ["ds-secret", "or-secret"])
         self.assertEqual(len(fake_openai.calls), 2)
+
+    def test_openrouter_headers_passed_to_client(self):
+        fake_openai = _make_fake_openai(
+            lambda client, kwargs: _response("ответ openrouter")
+        )
+        env = {"OPENROUTER_API_KEY": "or-secret"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch(
+            "providers.OpenAI", fake_openai
+        ):
+            result = generate_with_fallback("sys", "usr")
+
+        self.assertEqual(result, "ответ openrouter")
+        self.assertEqual(len(fake_openai.calls), 1)
+        call = fake_openai.calls[0]
+        self.assertEqual(call.base_url, "https://openrouter.ai/api/v1")
+        self.assertEqual(call.api_key, "or-secret")
+        self.assertEqual(
+            call.default_headers,
+            {
+                "HTTP-Referer": "https://songwriter-app.streamlit.app",
+                "X-Title": "Songwriter App",
+            },
+        )
+        self.assertEqual(
+            fake_openai.requests[0]["model"],
+            "deepseek/deepseek-r1:free",
+        )
 
     def test_total_failure_lists_reasons_and_hides_keys(self):
         keys = {
             "DEEPSEEK_API_KEY": "SECRET_DS_123",
+            "OPENROUTER_API_KEY": "SECRET_OR_456",
             "GEMINI_API_KEY": "SECRET_GEMINI_456",
             "GROQ_API_KEY": "SECRET_GROQ_789",
         }
@@ -218,11 +295,12 @@ class ProviderTests(unittest.TestCase):
         message = str(ctx.exception)
         self.assertIn("Не удалось получить ответ ни от одного провайдера", message)
         self.assertIn("DeepSeek:", message)
+        self.assertIn("OpenRouter:", message)
         self.assertIn("Gemini:", message)
         self.assertIn("Groq:", message)
         for key in keys.values():
             self.assertNotIn(key, message)
-        self.assertEqual(len(fake_openai.calls), 3)
+        self.assertEqual(len(fake_openai.calls), 4)
 
     def test_no_keys_raises_clear_error(self):
         with mock.patch.dict(os.environ, {}, clear=True):
