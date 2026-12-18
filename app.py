@@ -492,7 +492,11 @@ if variants:
                                 break
 
                             ok, reason = check_refine_output(
-                                raw, effective_brief, target
+                                raw,
+                                effective_brief,
+                                target,
+                                old_texts=old_texts,
+                                refine_request=refine_request,
                             )
                             if ok and target in ("1", "2"):
                                 local_ok, local_reason = check_local_edit(

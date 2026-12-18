@@ -42,6 +42,27 @@ REFINE_FIELDS = (
     "Запреты",
 )
 
+CLICHE_PHRASES = (
+    "огонь в глазах",
+    "душа поёт",
+    "в сердце боль",
+    "разбитое сердце",
+    "звёзды на небе",
+    "улететь в небо",
+    "время лечит",
+    "слёзы по щекам",
+    "боль утраты",
+    "смысл жизни",
+    "судьба зовёт",
+    "мечты сбываются",
+    "ангел хранитель",
+    "бездна глаз",
+    "море эмоций",
+    "крылья за спиной",
+    "пепел на губах",
+    "ледяной дождь",
+)
+
 _NONE_MARKERS = {
     "нет",
     "ненужно",
@@ -257,6 +278,96 @@ def find_plagiarism(
     return False, "ok"
 
 
+def _normalize_for_phrase(text: str) -> str:
+    normalized = text.lower().replace("ё", "е")
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
+def find_cliches(text: str) -> list[str]:
+    """Находит в тексте фразы-штампы из CLICHE_PHRASES."""
+    normalized_text = _normalize_for_phrase(text)
+    found: list[str] = []
+    for phrase in CLICHE_PHRASES:
+        if _normalize_for_phrase(phrase) in normalized_text and phrase not in found:
+            found.append(phrase)
+    return found
+
+
+def _explicitly_requested_cliches(refine_request: str) -> set[str]:
+    if not refine_request:
+        return set()
+
+    normalized_request = _normalize_for_phrase(refine_request)
+    segments = re.split(r"[.!?\n;]+", normalized_request)
+    keep_markers = re.compile(
+        r"(остав|сохран|добав|верн|включ|пусть будет|не убирай)"
+    )
+    requested: set[str] = set()
+    for phrase in CLICHE_PHRASES:
+        normalized_phrase = _normalize_for_phrase(phrase)
+        for segment in segments:
+            if normalized_phrase in segment and keep_markers.search(segment):
+                requested.add(phrase)
+                break
+    return requested
+
+
+def find_internal_repeats(text: str) -> list[str]:
+    """Ищет повторы строк и механические рифмы внутри текста."""
+    reasons: list[str] = []
+    raw_lines = text.splitlines()
+
+    normalized_lines = [_normalize_for_phrase(line) for line in raw_lines]
+    previous = None
+    run_length = 0
+    for line in normalized_lines:
+        if not line:
+            previous = None
+            run_length = 0
+            continue
+        if line == previous:
+            run_length += 1
+        else:
+            previous = line
+            run_length = 1
+        if run_length == 5:
+            reasons.append(f"строка повторяется подряд 5 раз: «{line}»")
+
+    stripped_text = text.strip()
+    if not stripped_text:
+        return reasons
+
+    raw_blocks = [
+        block
+        for block in re.split(r"\n\s*\n", stripped_text)
+        if block.strip()
+    ]
+    for block_index, block in enumerate(raw_blocks, start=1):
+        block_lines = [line for line in block.splitlines() if line.strip()]
+        last_words: list[str] = []
+        seen_lines: set[str] = set()
+        for line in block_lines:
+            normalized_line = _normalize_for_phrase(line)
+            if normalized_line in seen_lines:
+                continue
+            seen_lines.add(normalized_line)
+            tokens = normalize_tokens(line)
+            if tokens:
+                last_words.append(tokens[-1])
+
+        counts: dict[str, int] = {}
+        for word in last_words:
+            counts[word] = counts.get(word, 0) + 1
+        for word, count in counts.items():
+            if count > 1:
+                reasons.append(
+                    f"рифма «{word}» повторяется в блоке "
+                    f"{block_index} {count} раза"
+                )
+
+    return reasons
+
+
 def check_two_texts(
     text: str,
     brief: str,
@@ -294,6 +405,22 @@ def check_two_texts(
     if not category_ok:
         return False, category_reason
 
+    cliches: list[str] = []
+    for variant in (first, second):
+        for phrase in find_cliches(variant):
+            if phrase not in cliches:
+                cliches.append(phrase)
+    if cliches:
+        return False, "убери штампы: " + ", ".join(cliches)
+
+    repeat_reasons: list[str] = []
+    for variant in (first, second):
+        repeat_reasons.extend(find_internal_repeats(variant))
+    if repeat_reasons:
+        return False, "слишком много повторов рифм/строк: " + "; ".join(
+            repeat_reasons
+        )
+
     if known_ngrams is None:
         known_ngrams = load_known_ngrams(n=n)
     for variant in (first, second):
@@ -313,6 +440,8 @@ def check_refine_output(
     target: str,
     known_ngrams: set[tuple[str, ...]] | None = None,
     n: int = 5,
+    old_texts: dict[int, str] | None = None,
+    refine_request: str | None = None,
 ) -> tuple[bool, str]:
     """Проверяет ответ модели в режиме точечной правки."""
     text = new_text.strip()
@@ -338,6 +467,11 @@ def check_refine_output(
     else:
         return False, "неизвестная цель правки"
 
+    if target == "both":
+        variants_to_check = [first, second]
+    else:
+        variants_to_check = [text]
+
     for pattern, label in _FORBIDDEN_MARKUP:
         if pattern.search(text):
             return False, f"запрещённая разметка для Suno: {label}"
@@ -354,12 +488,34 @@ def check_refine_output(
     if not category_ok:
         return False, category_reason
 
+    old_cliches: set[str] = set()
+    if old_texts:
+        for old_text in old_texts.values():
+            old_cliches.update(find_cliches(old_text))
+    requested_cliches = _explicitly_requested_cliches(refine_request or "")
+
+    new_cliches: list[str] = []
+    for variant in variants_to_check:
+        for phrase in find_cliches(variant):
+            if (
+                phrase not in old_cliches
+                and phrase not in requested_cliches
+                and phrase not in new_cliches
+            ):
+                new_cliches.append(phrase)
+    if new_cliches:
+        return False, "убери штампы: " + ", ".join(new_cliches)
+
+    repeat_reasons: list[str] = []
+    for variant in variants_to_check:
+        repeat_reasons.extend(find_internal_repeats(variant))
+    if repeat_reasons:
+        return False, "слишком много повторов рифм/строк: " + "; ".join(
+            repeat_reasons
+        )
+
     if known_ngrams is None:
         known_ngrams = load_known_ngrams(n=n)
-    if target == "both":
-        variants_to_check = [first, second]
-    else:
-        variants_to_check = [text]
     for variant in variants_to_check:
         hit, reason = find_plagiarism(variant, known_ngrams, n=n)
         if hit:
