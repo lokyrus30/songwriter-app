@@ -888,8 +888,53 @@ def check_refine_output(
     return True, "ok"
 
 
-def check_local_edit(old_text: str, new_text: str) -> tuple[bool, str]:
-    """Проверяет, что точечная правка изменила не более половины строк."""
+_STRUCTURAL_REFINE_MARKERS = (
+    "сократ",
+    "расшир",
+    "перепиши припев",
+    "перепиши куплет",
+    "усиль припев",
+    "измени настроение",
+    "сделай мрачнее",
+    "сделай светлее",
+    "сделай разговорнее",
+    "сделай образнее",
+    "убери пафос",
+    "упрости рифмы",
+)
+
+
+def detect_refine_type(request: str) -> str:
+    normalized = _normalize_for_phrase(request or "")
+    if any(marker in normalized for marker in _STRUCTURAL_REFINE_MARKERS):
+        return "structural"
+    return "local"
+
+
+def apply_chip(existing_text: str, chip_text: str) -> str:
+    """Добавляет чип к запросу, не затирая ручной текст и без дублей."""
+    existing = (existing_text or "").strip()
+    chip = (chip_text or "").strip()
+    if not existing:
+        return chip
+    if not chip:
+        return existing
+
+    normalized_existing = _normalize_for_phrase(existing)
+    normalized_chip = _normalize_for_phrase(chip)
+    if normalized_chip in normalized_existing:
+        return existing
+
+    existing = existing.rstrip(";\n\t ")
+    if not existing:
+        return chip
+    return f"{existing}; {chip}"
+
+
+def check_local_edit(
+    old_text: str, new_text: str, request: str = ""
+) -> tuple[bool, str]:
+    """Проверяет, что точечная правка не меняет слишком много строк."""
     old_lines = [line.strip() for line in old_text.splitlines()]
     new_lines = [line.strip() for line in new_text.splitlines()]
 
@@ -903,7 +948,8 @@ def check_local_edit(old_text: str, new_text: str) -> tuple[bool, str]:
     total = max(len(old_lines), len(new_lines))
     if total == 0:
         return True, "ok"
-    if changed / total > 0.5:
+    threshold = 0.8 if detect_refine_type(request) == "structural" else 0.5
+    if changed / total > threshold:
         return False, "слишком много изменений, правь только указанное"
     return True, "ok"
 

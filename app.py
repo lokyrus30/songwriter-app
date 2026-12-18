@@ -18,6 +18,7 @@ from validator import (
     FIELD_DISPLAY_NAMES,
     REFINE_FIELDS,
     STRUCTURED_FIELDS,
+    apply_chip,
     build_brief,
     build_refine_request,
     check_local_edit,
@@ -43,10 +44,13 @@ QUICK_REFINE_CHIPS = (
     "Сделай образнее",
     "Усиль припев",
     "Сократи припев",
+    "Перепиши припев",
     "Добавь деталь",
     "Сделай мрачнее",
     "Сделай светлее",
-    "Убери любые упоминания сезона",
+    "Убери упоминания сезона",
+    "Убери штампы",
+    "Упрости рифмы",
 )
 
 
@@ -154,10 +158,10 @@ def _refine_user_message(
 
 
 def _add_chip(chip_text: str) -> None:
-    current = str(st.session_state.get("refine_free_text", "") or "")
-    st.session_state["refine_free_text"] = (
-        current + "\n" + chip_text
-    ).strip()
+    current = str(st.session_state.get("refine_request_text", "") or "")
+    st.session_state["refine_request_text"] = apply_chip(
+        current, chip_text
+    )
     st.session_state["refine_auto"] = True
 
 
@@ -375,7 +379,7 @@ if variants:
             key="refine_target",
         )
         refine_free = st.text_area(
-            "Запрос на правку", key="refine_free_text", height=100
+            "Запрос на правку", key="refine_request_text", height=100
         )
 
         chip_columns = st.columns(2)
@@ -505,7 +509,9 @@ if variants:
                             )
                             if ok and target in ("1", "2"):
                                 local_ok, local_reason = check_local_edit(
-                                    old_texts[int(target)], raw
+                                    old_texts[int(target)],
+                                    raw,
+                                    request=refine_request,
                                 )
                                 if not local_ok:
                                     ok, reason = False, local_reason
