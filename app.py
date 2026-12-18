@@ -157,8 +157,20 @@ def _add_chip(chip_text: str) -> None:
     st.session_state["refine_auto"] = True
 
 
+def _get_api_key() -> str:
+    env_key = os.environ.get("DEEPSEEK_API_KEY")
+    if env_key:
+        return env_key
+    return str(st.session_state.get("api_key_input", "") or "").strip()
+
+
 st.set_page_config(page_title="Генератор текстов песен")
 st.title("Генератор текстов песен")
+st.sidebar.text_input(
+    "DeepSeek API Key (если не задан в окружении)",
+    type="password",
+    key="api_key_input",
+)
 st.caption(
     "Проверка на плагиат локальная (по демо-базе n-грамм), "
     "не является юридической гарантией отсутствия совпадений."
@@ -194,11 +206,11 @@ if st.button(generate_label, key="generate_button"):
     if not brief.strip():
         st.warning("Введите бриф.")
     else:
-        api_key = os.environ.get("DEEPSEEK_API_KEY")
+        api_key = _get_api_key()
         if not api_key:
             st.error(
-                "Не задана переменная окружения DEEPSEEK_API_KEY. "
-                "Установите ключ и перезапустите приложение."
+                "Не задан ключ DeepSeek API. Укажите DEEPSEEK_API_KEY "
+                "в окружении или введите ключ в боковой панели."
             )
         else:
             model = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
@@ -434,11 +446,12 @@ if variants:
                         effective_brief, target, old_texts, refine_request
                     )
 
-                    api_key = os.environ.get("DEEPSEEK_API_KEY")
+                    api_key = _get_api_key()
                     if not api_key:
                         st.error(
-                            "Не задана переменная окружения DEEPSEEK_API_KEY. "
-                            "Установите ключ и перезапустите приложение."
+                            "Не задан ключ DeepSeek API. Укажите "
+                            "DEEPSEEK_API_KEY в окружении или введите "
+                            "ключ в боковой панели."
                         )
                     else:
                         model = os.environ.get(
