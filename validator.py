@@ -1,5 +1,6 @@
 import difflib
 import json
+import os
 import re
 from pathlib import Path
 
@@ -420,13 +421,92 @@ def normalize_tokens(text: str) -> list[str]:
     return _WORD_RE.findall(normalized)
 
 
-def load_known_ngrams(
-    path: str | None = None, n: int = 5
-) -> set[tuple[str, ...]]:
-    """Загружает демо-базу известных фрагментов и строит n-граммы."""
-    if n < 1:
-        return set()
+_RUSSIAN_ENDINGS = (
+    "ов",
+    "ев",
+    "ам",
+    "ям",
+    "ах",
+    "ях",
+    "ой",
+    "ей",
+    "ий",
+    "ый",
+    "ая",
+    "яя",
+    "ое",
+    "ее",
+    "ые",
+    "ие",
+    "ом",
+    "ем",
+    "а",
+    "я",
+    "ы",
+    "и",
+    "о",
+    "е",
+    "у",
+    "ю",
+    "ь",
+    "й",
+)
 
+_ENGLISH_ENDINGS = ("ing", "es", "ed", "ly", "s")
+
+
+def _resolve_ngram_n(n: int | None = None) -> int:
+    if n is None:
+        raw_n = os.environ.get("PLAGIARISM_NGRAM_N", "5")
+        try:
+            n = int(raw_n)
+        except (TypeError, ValueError):
+            n = 5
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        n = 5
+    return max(4, n)
+
+
+def light_stem(token: str) -> str:
+    """Лёгкий стеммер без внешних зависимостей."""
+    token = token.lower().replace("ё", "е")
+    if not token:
+        return token
+    if re.search(r"[а-я]", token):
+        endings = _RUSSIAN_ENDINGS
+    elif re.search(r"[a-z]", token):
+        endings = _ENGLISH_ENDINGS
+    else:
+        return token
+
+    changed = True
+    while changed:
+        changed = False
+        for ending in endings:
+            if token.endswith(ending) and len(token) - len(ending) >= 3:
+                token = token[: -len(ending)]
+                changed = True
+                break
+    return token
+
+
+def _empty_known_data(n: int) -> dict:
+    return {
+        "exact": set(),
+        "stemmed": set(),
+        "sources": {},
+        "stemmed_sources": {},
+        "n": n,
+    }
+
+
+def load_known_ngrams(
+    path: str | None = None, n: int | None = None
+) -> dict:
+    """Загружает демо-базу и строит точные и стеммированные n-граммы."""
+    resolved_n = _resolve_ngram_n(n)
     file_path = (
         Path(path)
         if path is not None
@@ -435,46 +515,125 @@ def load_known_ngrams(
     try:
         data = json.loads(file_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return set()
+        return _empty_known_data(resolved_n)
 
     if not isinstance(data, list):
-        return set()
+        return _empty_known_data(resolved_n)
 
-    ngrams: set[tuple[str, ...]] = set()
+    exact_ngrams: set[tuple[str, ...]] = set()
+    stemmed_ngrams: set[tuple[str, ...]] = set()
+    sources: dict[tuple[str, ...], str] = {}
+    stemmed_sources: dict[tuple[str, ...], str] = {}
+
     for entry in data:
+        source = None
         if isinstance(entry, str):
-            tokens = normalize_tokens(entry)
+            fragment = entry
+        elif isinstance(entry, dict):
+            fragment = str(entry.get("text", "") or "")
+            source_value = str(entry.get("source", "") or "").strip()
+            source = source_value or None
         elif isinstance(entry, list):
-            tokens = normalize_tokens(" ".join(str(part) for part in entry))
+            fragment = " ".join(str(part) for part in entry)
         else:
             continue
 
-        if len(tokens) < n:
+        tokens = normalize_tokens(fragment)
+        if len(tokens) < resolved_n:
             continue
-        for index in range(len(tokens) - n + 1):
-            ngrams.add(tuple(tokens[index : index + n]))
+        for index in range(len(tokens) - resolved_n + 1):
+            window = tuple(tokens[index : index + resolved_n])
+            exact_ngrams.add(window)
+            if source and window not in sources:
+                sources[window] = source
+            stemmed_window = tuple(light_stem(token) for token in window)
+            stemmed_ngrams.add(stemmed_window)
+            if source and stemmed_window not in stemmed_sources:
+                stemmed_sources[stemmed_window] = source
 
-    return ngrams
+    return {
+        "exact": exact_ngrams,
+        "stemmed": stemmed_ngrams,
+        "sources": sources,
+        "stemmed_sources": stemmed_sources,
+        "n": resolved_n,
+    }
+
+
+def _prepare_known_data(known_data, n: int | None = None):
+    if known_data is None:
+        known_data = load_known_ngrams(n=n)
+
+    if isinstance(known_data, dict):
+        exact = set(known_data.get("exact", set()))
+        stemmed = set(known_data.get("stemmed", set()))
+        sources = known_data.get("sources") or {}
+        stemmed_sources = known_data.get("stemmed_sources") or {}
+        stored_n = known_data.get("n")
+        resolved_n = _resolve_ngram_n(n if n is not None else stored_n)
+        return exact, stemmed, sources, stemmed_sources, resolved_n
+
+    return set(known_data), set(), {}, {}, _resolve_ngram_n(n)
+
+
+def _plagiarism_matches(text: str, known_data, n: int | None = None) -> list[dict]:
+    exact, stemmed, sources, stemmed_sources, resolved_n = _prepare_known_data(
+        known_data, n
+    )
+    if not exact and not stemmed:
+        return []
+
+    tokens = normalize_tokens(text)
+    if len(tokens) < resolved_n:
+        return []
+
+    matches: list[dict] = []
+    seen_keys: set[tuple[str, ...]] = set()
+    for index in range(len(tokens) - resolved_n + 1):
+        window = tuple(tokens[index : index + resolved_n])
+        key = tuple(light_stem(token) for token in window)
+
+        if window in exact:
+            source = sources.get(window)
+        elif key in stemmed:
+            source = stemmed_sources.get(key)
+        else:
+            continue
+
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        matches.append(
+            {
+                "key": key,
+                "fragment": " ".join(window),
+                "source": source,
+                "n": resolved_n,
+            }
+        )
+    return matches
+
+
+def _format_plagiarism_reason(match: dict) -> str:
+    n = match.get("n", 5)
+    fragment = match.get("fragment", "")
+    source = match.get("source")
+    if source:
+        return (
+            f"найдено совпадение из {n} слов подряд "
+            f"(источник: '{source}'): '{fragment}'"
+        )
+    return f"найдено совпадение из {n} слов подряд: '{fragment}'"
 
 
 def find_plagiarism(
-    text: str, known_ngrams: set[tuple[str, ...]], n: int = 5
+    text: str, known_data=None, n: int | None = None
 ) -> tuple[bool, str]:
-    """Ищет в тексте совпадения из n слов подряд с демо-базой."""
-    if not known_ngrams or n < 1:
+    """Ищет точные и стеммированные совпадения n слов подряд."""
+    matches = _plagiarism_matches(text, known_data, n)
+    if not matches:
         return False, "ok"
-
-    tokens = normalize_tokens(text)
-    if len(tokens) < n:
-        return False, "ok"
-
-    for index in range(len(tokens) - n + 1):
-        fragment = tuple(tokens[index : index + n])
-        if fragment in known_ngrams:
-            phrase = " ".join(fragment)
-            return True, f"найдено совпадение из {n} слов подряд: '{phrase}'"
-
-    return False, "ok"
+    return True, _format_plagiarism_reason(matches[0])
 
 
 def _normalize_for_phrase(text: str) -> str:
@@ -570,8 +729,8 @@ def find_internal_repeats(text: str) -> list[str]:
 def check_two_texts(
     text: str,
     brief: str,
-    known_ngrams: set[tuple[str, ...]] | None = None,
-    n: int = 5,
+    known_ngrams=None,
+    n: int | None = None,
 ) -> tuple[bool, str]:
     """Проверяет ответ модели на соответствие правилам двух вариантов."""
     separators = _SEPARATOR_RE.findall(text)
@@ -637,8 +796,8 @@ def check_refine_output(
     new_text: str,
     brief: str,
     target: str,
-    known_ngrams: set[tuple[str, ...]] | None = None,
-    n: int = 5,
+    known_ngrams=None,
+    n: int | None = None,
     old_texts: dict[int, str] | None = None,
     refine_request: str | None = None,
 ) -> tuple[bool, str]:
@@ -715,10 +874,16 @@ def check_refine_output(
 
     if known_ngrams is None:
         known_ngrams = load_known_ngrams(n=n)
+    old_match_keys: set[tuple[str, ...]] = set()
+    if old_texts:
+        for old_text in old_texts.values():
+            for match in _plagiarism_matches(old_text, known_ngrams, n=n):
+                old_match_keys.add(match["key"])
     for variant in variants_to_check:
-        hit, reason = find_plagiarism(variant, known_ngrams, n=n)
-        if hit:
-            return False, reason
+        for match in _plagiarism_matches(variant, known_ngrams, n=n):
+            if match["key"] in old_match_keys:
+                continue
+            return False, _format_plagiarism_reason(match)
 
     return True, "ok"
 
