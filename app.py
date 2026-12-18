@@ -15,6 +15,7 @@ from db import (
 )
 from prompts import SYSTEM_PROMPT_GENERATE, SYSTEM_PROMPT_REFINE
 from validator import (
+    FIELD_DISPLAY_NAMES,
     REFINE_FIELDS,
     STRUCTURED_FIELDS,
     build_brief,
@@ -24,6 +25,7 @@ from validator import (
     check_two_texts,
     extract_forbidden,
     is_none_marker,
+    normalize_field_key,
 )
 
 MAX_ATTEMPTS = 3
@@ -56,11 +58,12 @@ def _category_none_from_brief(brief: str) -> list[str]:
         name, value = line.split(":", 1)
         name = name.strip()
         value = value.strip()
-        if not name or name == "Запрещённые слова":
+        key = normalize_field_key(name)
+        if not key or key not in FIELD_DISPLAY_NAMES or key == "forbidden_words":
             continue
         if "(запрещено)" in value.lower() or is_none_marker(value):
-            if name not in result:
-                result.append(name)
+            if key not in result:
+                result.append(key)
     return result
 
 
@@ -85,7 +88,8 @@ def _effective_brief(
     if forbidden:
         parts.append("Запрещённые слова: " + ", ".join(forbidden))
     for category in category_none:
-        parts.append(f"{category}: нет (запрещено)")
+        display = FIELD_DISPLAY_NAMES.get(category, category)
+        parts.append(f"{display}: нет (запрещено)")
     return "\n".join(parts)
 
 
@@ -102,7 +106,7 @@ def _collect_new_restrictions(
         )
         bans_lower = bans_value.lower().replace("ё", "е")
         if "сезон" in bans_lower or "погод" in bans_lower:
-            new_categories.append("Сезон/погода")
+            new_categories.append("season_weather")
 
     new_forbidden.extend(extract_forbidden(refine_request))
 
@@ -118,7 +122,7 @@ def _collect_new_restrictions(
             "без упоминаний",
         )
     ):
-        new_categories.append("Сезон/погода")
+        new_categories.append("season_weather")
 
     return _dedupe(new_forbidden), _dedupe(new_categories)
 

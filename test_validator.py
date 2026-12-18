@@ -81,7 +81,9 @@ class ValidatorTests(unittest.TestCase):
         )
         ok, reason = check_two_texts(text, brief)
         self.assertFalse(ok)
-        self.assertEqual(reason, "нарушен запрет категории: сезон/погода")
+        self.assertEqual(
+            reason, "нарушен запрет категории сезон/погода: найдено 'осенью'"
+        )
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ STRUCTURED_FIELDS = (
     "Тема",
     "Настроение",
     "Сезон/погода",
+    "Время суток",
     "Жанр",
     "Сцена",
     "Герой",
@@ -74,21 +75,143 @@ _NONE_MARKERS = {
     "n/a",
 }
 
-_SEASON_STEMS = (
-    "осен",
-    "зим",
-    "весн",
-    "весен",
-    "лет",
-    "дожд",
-    "снег",
-    "снеж",
-    "лист",
-    "листопад",
-    "мороз",
-    "жар",
-    "сезон",
+CATEGORY_FORBIDDEN_WORDS = {
+    "season_weather": [
+        "осен",
+        "зим",
+        "весен",
+        "летн",
+        "осень",
+        "зима",
+        "весна",
+        "лето",
+        "дожд",
+        "снег",
+        "лист",
+        "листопад",
+        "мороз",
+        "жара",
+        "вьюг",
+        "метел",
+        "гроз",
+        "туман",
+        "зной",
+        "стуж",
+        "сезон",
+        "погод",
+    ],
+    "time_of_day": [
+        "утр",
+        "утро",
+        "утренн",
+        "день",
+        "дневн",
+        "полдень",
+        "вечер",
+        "вечерн",
+        "ночь",
+        "ночн",
+        "полночь",
+        "рассвет",
+        "закат",
+        "сумерк",
+        "заря",
+    ],
+    "scene": [
+        "улиц",
+        "остановк",
+        "окн",
+        "подъезд",
+        "крыш",
+        "парк",
+        "дом",
+        "квартир",
+        "кафе",
+        "бар",
+        "дорог",
+        "город",
+        "вокзал",
+        "поезд",
+        "машин",
+        "пляж",
+        "лес",
+        "мост",
+        "двор",
+        "балкон",
+    ],
+    "details": [
+        "чашк",
+        "чай",
+        "кофе",
+        "сигарет",
+        "телефон",
+        "зонт",
+        "куртк",
+        "шарф",
+        "ключ",
+        "письм",
+        "бокал",
+        "стакан",
+        "батаре",
+    ],
+}
+
+CATEGORY_DISPLAY_NAMES = {
+    "season_weather": "сезон/погода",
+    "time_of_day": "время суток",
+    "scene": "сцена",
+    "details": "детали",
+}
+
+FIELD_DISPLAY_NAMES = {
+    "theme": "Тема",
+    "mood": "Настроение",
+    "season_weather": "Сезон/погода",
+    "time_of_day": "Время суток",
+    "genre": "Жанр",
+    "scene": "Сцена",
+    "hero": "Герой",
+    "movement": "Движение",
+    "details": "Детали",
+    "forbidden_words": "Запрещённые слова",
+}
+
+_STRUCTURED_FIELD_ORDER = (
+    "theme",
+    "mood",
+    "season_weather",
+    "time_of_day",
+    "genre",
+    "scene",
+    "hero",
+    "movement",
+    "details",
+    "forbidden_words",
 )
+
+_FIELD_ALIASES = {
+    "сезон": "season_weather",
+    "сезонность": "season_weather",
+    "погода": "season_weather",
+    "сезон/погода": "season_weather",
+    "время": "time_of_day",
+    "время суток": "time_of_day",
+    "сутки": "time_of_day",
+    "сцена": "scene",
+    "место": "scene",
+    "локация": "scene",
+    "детали": "details",
+    "предметы": "details",
+    "реквизит": "details",
+    "жанр": "genre",
+    "тема": "theme",
+    "настроение": "mood",
+    "герой": "hero",
+    "движение": "movement",
+    "запрещенные слова": "forbidden_words",
+    "forbidden_words": "forbidden_words",
+    "forbidden": "forbidden_words",
+}
 
 
 def _compact(value: str) -> str:
@@ -108,6 +231,20 @@ def _parse_word_list(value: str) -> list[str]:
     return words
 
 
+def normalize_field_key(name: str) -> str:
+    """Приводит название поля брифа или его алиас к каноническому ключу."""
+    if not name:
+        return ""
+    normalized = name.strip().lower().replace("ё", "е")
+    normalized = re.sub(r"\s+", " ", normalized)
+    normalized = re.sub(r"\s*/\s*", "/", normalized).strip()
+    if normalized in _FIELD_ALIASES:
+        return _FIELD_ALIASES[normalized]
+    if normalized in _STRUCTURED_FIELD_ORDER:
+        return normalized
+    return normalized
+
+
 def build_brief(fields) -> str:
     """Формирует единый бриф из свободного текста или полей по пунктам."""
     if fields is None:
@@ -115,47 +252,109 @@ def build_brief(fields) -> str:
     if isinstance(fields, str):
         return fields
 
+    normalized_fields: dict[str, str] = {}
+    for raw_key, raw_value in fields.items():
+        canonical = normalize_field_key(str(raw_key))
+        if canonical not in _STRUCTURED_FIELD_ORDER:
+            continue
+        value = str(raw_value or "").strip()
+        if value:
+            normalized_fields[canonical] = value
+
     lines = []
-    for field in STRUCTURED_FIELDS:
-        value = str(fields.get(field, "") or "").strip()
+    for field in _STRUCTURED_FIELD_ORDER:
+        value = normalized_fields.get(field, "").strip()
         if not value:
             continue
+        display = FIELD_DISPLAY_NAMES[field]
 
-        if field == "Запрещённые слова":
+        if field == "forbidden_words":
             if is_none_marker(value):
                 continue
             words = _parse_word_list(value)
             if words:
-                lines.append("Запрещённые слова: " + ", ".join(words))
+                lines.append(f"{display}: " + ", ".join(words))
             continue
 
         if is_none_marker(value):
-            lines.append(f"{field}: нет (запрещено)")
+            lines.append(f"{display}: нет (запрещено)")
         else:
-            lines.append(f"{field}: {value}")
+            lines.append(f"{display}: {value}")
 
     return "\n".join(lines)
 
 
-def _category_marked_none(brief: str, field: str) -> bool:
+def _parse_brief_fields(brief: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
     for line in brief.splitlines():
-        match = re.match(
-            rf"\s*{re.escape(field)}\s*:\s*(.*)$", line, re.IGNORECASE
-        )
-        if match:
-            value = match.group(1).strip()
-            if "(запрещено)" in value.lower() or is_none_marker(value):
-                return True
-    return False
+        if ":" not in line:
+            continue
+        raw_key, raw_value = line.split(":", 1)
+        key = normalize_field_key(raw_key)
+        if key in _STRUCTURED_FIELD_ORDER:
+            parsed[key] = raw_value.strip()
+    return parsed
+
+
+def _field_marked_none(value: str) -> bool:
+    return "(запрещено)" in value.lower() or is_none_marker(value)
+
+
+def _override_tokens(
+    fields: dict[str, str], marked_none: set[str]
+) -> set[str]:
+    parts = []
+    theme = fields.get("theme", "")
+    if theme and not _field_marked_none(theme):
+        parts.append(theme)
+    details = fields.get("details", "")
+    if (
+        details
+        and "details" not in marked_none
+        and not _field_marked_none(details)
+    ):
+        parts.append(details)
+    if not parts:
+        return set()
+    normalized = " ".join(parts).lower().replace("ё", "е")
+    return set(_WORD_RE.findall(normalized))
 
 
 def check_forbidden_categories(text: str, brief: str) -> tuple[bool, str]:
-    """Проверяет запреты категорий, отмеченных как «нет»."""
-    if _category_marked_none(brief, "Сезон/погода"):
-        normalized = text.lower().replace("ё", "е")
-        for word in _WORD_RE.findall(normalized):
-            if any(word.startswith(stem) for stem in _SEASON_STEMS):
-                return False, "нарушен запрет категории: сезон/погода"
+    """Проверяет запреты всех категорий, отмеченных как «нет»."""
+    fields = _parse_brief_fields(brief)
+    marked_none = {
+        category
+        for category in CATEGORY_FORBIDDEN_WORDS
+        if _field_marked_none(fields.get(category, ""))
+    }
+    if not marked_none:
+        return True, "ok"
+
+    override_tokens = _override_tokens(fields, marked_none)
+    normalized_text = text.lower().replace("ё", "е")
+    tokens = _WORD_RE.findall(normalized_text)
+
+    for category, stems in CATEGORY_FORBIDDEN_WORDS.items():
+        if category not in marked_none:
+            continue
+        display = CATEGORY_DISPLAY_NAMES.get(category, category)
+        for token in tokens:
+            matched_stem = next(
+                (stem for stem in stems if token.startswith(stem)), None
+            )
+            if matched_stem is None:
+                continue
+            if any(
+                override_token.startswith(matched_stem)
+                for override_token in override_tokens
+            ):
+                continue
+            return (
+                False,
+                f"нарушен запрет категории {display}: найдено '{token}'",
+            )
+
     return True, "ok"
 
 
